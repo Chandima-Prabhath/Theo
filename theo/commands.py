@@ -390,6 +390,15 @@ class AccessGroup(app_commands.Group):
             self.bot.access.describe(interaction.guild), ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none())
 
+    @app_commands.command(name="setup", description="Create Theo's access roles here if they are missing")
+    @require(Level.ADMIN)
+    async def setup(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        notes = await self.bot.access.ensure_roles(interaction.guild)
+        await interaction.followup.send(
+            ("\n".join(notes) or "Everything was already set up.") + "\n\n" + self.bot.access.describe(interaction.guild),
+            allowed_mentions=discord.AllowedMentions.none())
+
     @app_commands.command(name="whoami", description="Show your own access level")
     async def whoami(self, interaction: discord.Interaction) -> None:
         lvl = self.bot.access.level_of(interaction.user, interaction.guild)

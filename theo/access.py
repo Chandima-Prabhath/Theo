@@ -20,6 +20,7 @@ A mapping to ``blocked`` wins over everything except owner.
 from __future__ import annotations
 
 import enum
+import logging
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -53,6 +54,16 @@ class Level(enum.IntEnum):
                 return default
             raise ValueError(f"unknown access level {value!r}") from None
 
+
+log = logging.getLogger("theo.access")
+
+# roles Theo creates for itself; everyone without one is "member" (the default)
+ROLE_SPECS: dict[Level, tuple[str, int]] = {
+    Level.BLOCKED: ("Theo Blocked", 0x992D22),
+    Level.GUEST: ("Theo Guest", 0x95A5A6),
+    Level.TRUSTED: ("Theo Trusted", 0x2ECC71),
+    Level.ADMIN: ("Theo Admin", 0xE67E22),
+}
 
 LEVEL_NAMES = tuple(l.label for l in Level)
 
@@ -142,6 +153,40 @@ class AccessManager:
     def _copy_guild(self, guild_id: int) -> dict:
         cur = self._guild_cfg(guild_id)
         return {"default": cur.get("default", DEFAULT_LEVEL.label), "roles": dict(cur.get("roles") or {})}
+
+    # ------------------------------------------------------------ auto setup
+
+    async def ensure_roles(self, guild: discord.Guild) -> list[str]:
+        """Create the ``Theo ...`` roles that are missing and map them to their levels.
+
+        Idempotent: a role already mapped to a level is kept, otherwise a role with
+        the expected name is adopted, otherwise one is created. Returns what happened.
+        """
+        notes: list[str] = []
+        mapping = self.role_levels(guild.id)
+        for level, (name, color) in ROLE_SPECS.items():
+            role = next((guild.get_role(rid) for rid, lv in mapping.items() if lv == level and guild.get_role(rid)), None)
+            if role is None:
+                role = discord.utils.get(guild.roles, name=name)
+            created = False
+            if role is None:
+                try:
+                    role = await guild.create_role(
+                        name=name,
+                        colour=discord.Colour(color),
+                        permissions=discord.Permissions.none(),
+                        mentionable=False,
+                        reason="Theo access role (assign it to people to change what they can do)",
+                    )
+                    created = True
+                except discord.HTTPException as exc:  # Forbidden: no Manage Roles
+                    notes.append(f"could not create '{name}': {exc}")
+                    continue
+            if mapping.get(role.id) != level:
+                self.set_role(guild.id, role.id, level)
+            if created:
+                notes.append(f"created @{name} -> {level.label}")
+        return notes
 
     # ----------------------------------------------------------------- text
 

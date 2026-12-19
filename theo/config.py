@@ -102,7 +102,7 @@ class Config:
     # who-is-talking-to-whom (see theo/voice/awareness.py)
     follow_up_s: float = 15.0  # a reply within this long after Theo spoke to you is a follow-up
     room_context_s: float = 90.0  # how far back "recent room chatter" reaches
-    sync_guild_ids: tuple[int, ...] = ()  # sync slash commands to these guilds at once
+    auto_setup: bool = True  # create Theo's access roles in every server on startup
 
     # resilience
     nim_timeout_s: float = 30.0
@@ -149,7 +149,7 @@ class Config:
             owner_ids=tuple(int(x) for x in _csv("THEO_OWNER_IDS", "") if x.isdigit()),
             follow_up_s=_float("FOLLOW_UP_S", 15.0),
             room_context_s=_float("ROOM_CONTEXT_S", 90.0),
-            sync_guild_ids=tuple(int(x) for x in _csv("THEO_GUILD_IDS", "") if x.isdigit()),
+            auto_setup=_bool("AUTO_SETUP", True),
             nim_timeout_s=_float("NIM_TIMEOUT_S", 30.0),
             filler_after_s=_float("FILLER_AFTER_S", 5.0),
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),

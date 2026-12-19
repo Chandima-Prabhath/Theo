@@ -52,6 +52,7 @@ class TheoBot(commands.Bot):
         self.settings = SettingsStore(cfg)
         self.settings.load()  # saved /commands changes override .env
         self.access = AccessManager(cfg, self.settings)
+        self._prepared = False
         self.nim = NIMClient(cfg)
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
@@ -64,7 +65,6 @@ class TheoBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         if self.tree.get_commands():  # re-login guard: commands already registered
-            await self._sync_commands()
             return
         bot = self
         self.tree.on_error = self._on_tree_error
@@ -98,24 +98,40 @@ class TheoBot(commands.Bot):
             await bot._cmd_reset(interaction)
 
         register_commands(self)
-        await self._sync_commands()
         asyncio.create_task(self._warmup(), name="theo-warmup")
         asyncio.create_task(self._refresh_voices(), name="theo-voices")
 
-    async def _sync_commands(self) -> None:
-        """Global sync, plus an instant per-guild copy for ``THEO_GUILD_IDS``
-        (global commands can take a while to show up in the Discord client)."""
-        names = sorted(c.name for c in self.tree.get_commands())
-        await self.tree.sync()
-        for gid in self.cfg.sync_guild_ids:
-            guild = discord.Object(id=gid)
+    async def _prepare_guild(self, guild: discord.Guild) -> None:
+        """Everything a server needs before use: commands, Theo's roles, permission check."""
+        try:  # per-server commands show up instantly (global ones can lag for a long time)
             self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
-        log.info(
-            "slash commands synced: %s%s",
-            ", ".join(f"/{n}" for n in names),
-            f" (instantly to {len(self.cfg.sync_guild_ids)} guild(s))" if self.cfg.sync_guild_ids else "",
-        )
+            synced = await self.tree.sync(guild=guild)
+            log.info("[%s] %d slash commands synced", guild.name, len(synced))
+        except discord.HTTPException:
+            log.exception("[%s] could not sync slash commands", guild.name)
+        me = guild.me
+        perms = me.guild_permissions if me else None
+        if perms is not None:
+            missing = [n for n in ("manage_roles", "connect", "speak", "use_voice_activation") if not getattr(perms, n)]
+            if missing:
+                log.warning("[%s] Theo lacks permission: %s", guild.name, ", ".join(missing))
+        if self.cfg.auto_setup and perms is not None and perms.manage_roles:
+            for note in await self.access.ensure_roles(guild):
+                log.info("[%s] %s", guild.name, note)
+        elif self.cfg.auto_setup:
+            log.warning("[%s] cannot create Theo's roles: missing Manage Roles", guild.name)
+
+    async def _prepare_all(self) -> None:
+        for guild in self.guilds:
+            await self._prepare_guild(guild)
+        # the old global copies would show every command twice next to the per-server ones
+        try:
+            await self.http.bulk_upsert_global_commands(self.application_id, [])
+        except discord.HTTPException:
+            log.debug("could not clear global commands", exc_info=True)
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        await self._prepare_guild(guild)
 
     async def _on_tree_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
         if isinstance(error, AccessDenied):
@@ -158,6 +174,9 @@ class TheoBot(commands.Bot):
 
     async def on_ready(self) -> None:
         log.info("logged in as %s (%s)", self.user, self.user.id)
+        if not self._prepared:  # on_ready also fires after reconnects
+            self._prepared = True
+            await self._prepare_all()
         log.info(
             "tools: %s | wake words: %s | unlock window: %ss",
             ", ".join(self.registry.names()),

@@ -138,7 +138,7 @@ All knobs live in `.env` — see `.env.example` for the annotated list. Highligh
 - edge-tts is a free community service with no SLA — for production, look at
   self-hosted Piper (roadmap).
 - The first global slash-command sync can take a while to appear in the
-  Discord client; set `THEO_GUILD_IDS` for instant registration.
+  Discord client; Theo now syncs per server, so this is instant.
 
 ## License
 
@@ -170,10 +170,8 @@ The voice list is fetched from Microsoft at startup and cached in
 `voices_cache.json`, so nothing about voices is hard-coded. Language and country
 are read from each voice's Edge description (e.g. *Sinhala (Sri Lanka)*).
 
-If a command does not show up right after an update, set `THEO_GUILD_IDS` to
-your server id: Theo then also registers commands to that server directly,
-which Discord shows immediately instead of after the global rollout. The
-startup log prints every command that was synced.
+Slash commands are synced to each server Theo is in at startup (and when he
+joins one), so they appear immediately. The startup log prints what was synced.
 
 ## What Theo can do by voice
 
@@ -219,6 +217,12 @@ someone addresses Theo. Set `ROOM_CONTEXT_S=0` to disable it entirely.
 | `trusted` | Can change Theo's voice, make him leave, reset memory, `/say` |
 | `admin` | Models, wake mode, role mapping. Discord *Administrator* / *Manage Server* count as admin |
 | `owner` | The server owner and anyone in `THEO_OWNER_IDS` |
+
+**Automatic setup:** on startup (and when joining a server) Theo creates the roles
+**Theo Trusted**, **Theo Admin**, **Theo Guest** and **Theo Blocked** if they are
+missing (needs *Manage Roles*; `AUTO_SETUP=false` disables it) and maps them to
+their levels. Then you only assign those roles to people. `/access setup` re-runs
+it. To use your own roles instead, map them by hand:
 
 ```
 /access role  role:@DJ     level:trusted
