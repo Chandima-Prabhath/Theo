@@ -1,0 +1,131 @@
+"""The voice-receive sink: per-user VAD segmentation feeding the session.
+
+``write()`` is called from the voice client's reader thread, so everything
+here must be quick: convert PCM, run the state machine, and hand completed
+utterances to the asyncio loop via ``run_coroutine_threadsafe``.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Callable
+
+import numpy as np
+from discord.ext import voice_recv
+
+from theo.config import Config
+from theo.voice.vad import (
+    FrameAssembler,
+    SpeechTracker,
+    pcm48k_stereo_to_pcm16k_mono,
+    pcm16k_to_float32,
+)
+
+log = logging.getLogger("theo.voice.receiver")
+
+UtteranceCallback = Callable[[Any, np.ndarray], "asyncio.Future | None"]
+BargeInCallback = Callable[[Any], "asyncio.Future | None"]
+
+
+class TheoSink(voice_recv.AudioSink):
+    """Segments per-user speech; emits utterances and barge-in events."""
+
+    def __init__(
+        self,
+        cfg: Config,
+        bot_user_id: int,
+        loop: asyncio.AbstractEventLoop,
+        on_utterance: UtteranceCallback,
+        on_barge_in: BargeInCallback,
+    ) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self._bot_user_id = bot_user_id
+        self._loop = loop
+        self._on_utterance = on_utterance  # async (member, audio_f32)
+        self._on_barge_in = on_barge_in  # async (member)
+        self._trackers: dict[int, SpeechTracker] = {}
+        self._assemblers: dict[int, FrameAssembler] = {}
+        self._members: dict[int, Any] = {}
+        self._barge_in_fired = False
+
+    # ------------------------------------------------------------- AudioSink
+
+    def wants_opus(self) -> bool:
+        return False  # we want decoded PCM (48 kHz stereo s16le)
+
+    def write(self, user, data: voice_recv.VoiceData) -> None:
+        try:
+            self._write(user, data)
+        except Exception:  # noqa: BLE001 - never kill the reader thread
+            log.exception("sink write failed")
+
+    def cleanup(self) -> None:
+        log.info("sink cleanup: %d tracked users", len(self._trackers))
+        self._trackers.clear()
+        self._assemblers.clear()
+        self._members.clear()
+
+    # ----------------------------------------------------------------- guts
+
+    def _write(self, user, data: voice_recv.VoiceData) -> None:
+        if user is None or user.id == self._bot_user_id or getattr(user, "bot", False):
+            return
+        self._members[user.id] = user
+
+        pcm = data.pcm
+        if not pcm:
+            return
+        mono16 = pcm48k_stereo_to_pcm16k_mono(bytes(pcm))
+        if not mono16:
+            return
+
+        tracker = self._trackers.get(user.id)
+        if tracker is None:
+            tracker = SpeechTracker(
+                silence_ms=self.cfg.vad_silence_ms,
+                min_speech_ms=self.cfg.vad_min_speech_ms,
+                max_utterance_ms=int(self.cfg.vad_max_utterance_s * 1000),
+                pre_roll_ms=self.cfg.vad_pre_roll_ms,
+            )
+            self._trackers[user.id] = tracker
+
+        assembler = self._assemblers.get(user.id)
+        if assembler is None:
+            assembler = FrameAssembler()
+            self._assemblers[user.id] = assembler
+
+        for frame in assembler.push(mono16):
+            utterance, _is_speech = tracker.feed(frame)
+            self._maybe_barge_in(user, tracker)
+            if utterance:
+                audio_f32 = pcm16k_to_float32(utterance)
+                self._submit_utterance(user, audio_f32)
+
+    def _submit_utterance(self, user, audio_f32: np.ndarray) -> None:
+        member = self._members.get(user.id, user)
+        future = asyncio.run_coroutine_threadsafe(
+            self._on_utterance(member, audio_f32), self._loop
+        )
+
+        def _on_done(fut: asyncio.Future) -> None:
+            exc = fut.exception()
+            if exc is not None:
+                log.error("utterance handler failed: %r", exc)
+
+        future.add_done_callback(_on_done)
+
+    def _maybe_barge_in(self, user, tracker: SpeechTracker) -> None:
+        if not self.cfg.barge_in_enabled or self._barge_in_fired:
+            return
+        if tracker.consecutive_speech_ms < self.cfg.barge_in_min_speech_ms:
+            return
+        self._barge_in_fired = True
+        log.info("possible barge-in from %s", user)
+        asyncio.run_coroutine_threadsafe(self._on_barge_in(user), self._loop)
+
+    # ------------------------------------------------------- session control
+
+    def reset_barge_in(self) -> None:
+        """Called by the session each time playback starts."""
+        self._barge_in_fired = False
