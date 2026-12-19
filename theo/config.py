@@ -111,6 +111,15 @@ class Config:
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
     ollama_timeout_s: float = 60.0
+    # extra personality text appended to Theo's prompt, e.g. "You are a woman called Theo; you love astronomy."
+    persona_extra: str = ""
+    # memory (see theo/memory): a SQLite file next to the bot
+    memory_enabled: bool = True
+    memory_path: str = "theo_memory.db"
+    memory_budget_chars: int = 1400  # how much memory goes into each prompt (small models: keep it small)
+    memory_scene_idle_s: float = 180.0  # a conversation is "over" after this much silence
+    greet_on_join: bool = True  # say hello to known people when they join the call
+    greet_cooldown_s: float = 6 * 3600
     # TTS engines, tried in this order ("phonon,edge"; change live with /tts engine)
     tts_order: str = "phonon,edge"
     # Phonon: self-hosted OpenAI-compatible TTS. Empty URL = not used.
@@ -173,6 +182,13 @@ class Config:
             ollama_model=os.environ.get("OLLAMA_MODEL", "qwen2.5:3b"),
             ollama_timeout_s=_float("OLLAMA_TIMEOUT_S", 60.0),
             timezone=os.environ.get("THEO_TIMEZONE", "").strip(),
+            persona_extra=os.environ.get("THEO_PERSONA_EXTRA", "").strip(),
+            memory_enabled=_bool("MEMORY_ENABLED", True),
+            memory_path=os.environ.get("MEMORY_PATH", "theo_memory.db"),
+            memory_budget_chars=int(_float("MEMORY_BUDGET_CHARS", 1400)),
+            memory_scene_idle_s=_float("MEMORY_SCENE_IDLE_S", 180.0),
+            greet_on_join=_bool("GREET_ON_JOIN", True),
+            greet_cooldown_s=_float("GREET_COOLDOWN_S", 6 * 3600),
             tts_order=os.environ.get("TTS_PROVIDERS", "phonon,edge").strip().lower(),
             phonon_base_url=os.environ.get("PHONON_BASE_URL", "").strip().rstrip("/"),
             phonon_voice=os.environ.get("PHONON_VOICE", "Zoey").strip(),

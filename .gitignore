@@ -29,3 +29,8 @@ debug_audio/
 settings.json
 voices_cache.json
 selftest.mp3
+
+# memory + runtime data
+theo_memory.db*
+settings.json
+voices_cache.json

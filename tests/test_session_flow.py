@@ -8,6 +8,7 @@ from theo.access import AccessManager, Level
 from theo.config import Config
 from theo.llm.client import NIMResponse, ToolCall
 from theo.llm.tools import build_default_registry
+from theo.memory.manager import MemoryManager
 from theo.settings import SettingsStore
 from theo.voice.session import VoiceSession
 
@@ -40,6 +41,7 @@ def build(tmp_path, nim, humans, said):
         torn.append(reason)
 
     bot = NS(user=NS(id=100), access=AccessManager(cfg, store), settings=store,
+             memory=MemoryManager(cfg, None, ":memory:"), cfg=cfg,
              voices=NS(search=lambda *a, **k: [], __len__=lambda s: 0), teardown_session=teardown)
     stt = NS(transcribe=lambda audio: (said.pop(0), "en"))
     s = VoiceSession(cfg, bot, NS(id=1), NS(members=humans, id=5), stt, None, nim, build_default_registry())
@@ -129,3 +131,28 @@ def test_guest_is_denied_leave_but_trusted_leaves_after_speaking(tmp_path):
             m["role"] == "tool" and "PERMISSION DENIED" in m["content"] for m in s.history.messages
         )
         assert denied is (not expect_leave)
+
+
+def test_spoken_exchange_is_remembered_and_shapes_the_next_prompt(tmp_path):
+    alex = person(1, "Alex")
+    nim = FakeNIM(NIMResponse(content="Nice one."), NIMResponse(content="Still guitar, right?"))
+    s, spoken, _ = build(tmp_path, nim, [alex], ["I just started learning guitar", "what do I play again"])
+    say(s, alex)
+    assert s.bot.memory.store.rapport(s.bot.memory.person(alex))["interactions"] == 1
+    s.bot.memory.store.add_fact(s.bot.memory.person(alex), "Alex plays guitar", importance=0.8)
+    say(s, alex)
+    assert "WHAT YOU REMEMBER" in nim.last_system and "plays guitar" in nim.last_system
+    assert "talked 1 time before this chat" in nim.last_system
+
+
+def test_private_memory_is_not_in_the_prompt_when_others_are_present(tmp_path):
+    alex, sam = person(1, "Alex"), person(2, "Sam")
+    nim = FakeNIM(NIMResponse(content="ok"), NIMResponse(content="ok"))
+    s, _, _ = build(tmp_path, nim, [alex, sam], ["Theo hi there", "hi theo"])
+    s.bot.memory.store.add_fact(s.bot.memory.person(alex), "Alex is in therapy", importance=0.9, visibility="private")
+    say(s, alex)
+    assert "therapy" not in nim.last_system  # Sam is in the call
+    s.channel.members = [alex]
+    s.unlock.unlock(alex.id)
+    say(s, alex)
+    assert "therapy" in nim.last_system  # alone now

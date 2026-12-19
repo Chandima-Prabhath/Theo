@@ -368,6 +368,7 @@ class VoiceSession:
             return
 
         self.unlock.unlock(member.id)  # only a real answer keeps the window open
+        self.bot.memory.observe(member, self.guild, prompt, reply, self._human_members())
         self.state = SPEAKING
         try:
             await self.speak(reply, language)
@@ -388,8 +389,11 @@ class VoiceSession:
 
     # ------------------------------------------------------------------- LLM
 
-    def _system_prompt(self, member, language, level: Level, addressing: Addressing) -> str:
+    def _system_prompt(self, member, language, level: Level, addressing: Addressing, query: str = "") -> str:
         humans = self._human_members()
+        memory = self.bot.memory.context_for(
+            member, self.guild, humans, query, private_ok=len(humans) <= 1
+        )
         roster = ", ".join(
             f"{m.display_name} ({self.bot.access.level_of(m, self.guild).label})" for m in humans
         ) or "unknown"
@@ -404,12 +408,15 @@ class VoiceSession:
             room_context=self.tracker.format_context(exclude_last_of=member.id) if len(humans) > 1 else "",
             ambiguous=addressing is Addressing.AMBIGUOUS,
             silent_token=SILENT_TOKEN,
+            memory=memory,
+            mood=prompts.mood_line(clock.now(self.cfg.timezone)),
+            persona_extra=self.cfg.persona_extra,
         )
 
     async def _run_turn(
         self, member, prompt: str, language: str | None, level: Level, addressing: Addressing
     ) -> str:
-        self.history.set_system(self._system_prompt(member, language, level, addressing))
+        self.history.set_system(self._system_prompt(member, language, level, addressing, prompt))
         checkpoint = self.history.checkpoint()
         self.history.add("user", f"[{member.display_name}]: {prompt}")
 
@@ -435,6 +442,30 @@ class VoiceSession:
         if is_silent(reply):
             self.history.rollback(checkpoint)  # leave no trace of a remark that was not for us
         return reply
+
+    async def greet(self, member, hint: str) -> None:
+        """Say a short hello to someone who just joined, using what Theo remembers about them."""
+        await asyncio.sleep(1.5)  # let their audio connect first
+        if self.state != LISTENING or self._speaking or self.voice is None:
+            return
+        messages = [
+            {"role": "system", "content": prompts.greeting_prompt(
+                hint=hint, now=clock.describe(self.cfg.timezone), persona_extra=self.cfg.persona_extra)},
+            {"role": "user", "content": f"({member.display_name} joined the call. Say hello.)"},
+        ]
+        try:
+            response = await asyncio.to_thread(
+                self.nim.chat, messages, None, stream=False, temperature=0.8, max_tokens=70, attempts=1)
+        except Exception:  # noqa: BLE001
+            log.warning("could not write a greeting", exc_info=True)
+            return
+        text = response.text
+        if not text or is_silent(text) or self.state != LISTENING:
+            return
+        log.info("greeting %s: %r", member.display_name, text)
+        self.history.add("assistant", text)
+        await self.speak(text, self.cfg.stt_language)
+        self._last_playback_end = time.monotonic()
 
     # ------------------------------------------------------------------- TTS
 

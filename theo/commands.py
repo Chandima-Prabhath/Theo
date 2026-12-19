@@ -8,7 +8,8 @@ immediately and are saved to settings.json, so they survive a restart.
     /tts browse|voice|voices|engine|speed|pitch|volume|test|reset
     /stt model        /wake mode        /llm provider model primary temperature
     /settings [reset]
-    /access role|clear|default|list|whoami
+    /access role|clear|default|list|whoami|setup
+    /memory view|forget|export|wipe|stats
 """
 from __future__ import annotations
 
@@ -417,10 +418,87 @@ class AccessGroup(app_commands.Group):
         await interaction.response.send_message(f"You are **{lvl.label}**.", ephemeral=True)
 
 
+class WipeConfirm(discord.ui.View):
+    """Two-step confirmation before everything about a person is erased."""
+
+    def __init__(self, bot: "TheoBot", owner_id: int, target) -> None:
+        super().__init__(timeout=60)
+        self.bot, self.owner_id, self.target = bot, owner_id, target
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.owner_id
+
+    @discord.ui.button(label="Yes, erase it all", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        n = await asyncio.to_thread(self.bot.memory.wipe, self.target, f"user:{interaction.user.id}")
+        self.stop()
+        await interaction.response.edit_message(content=f"Done. Erased {n} memories and everything else I kept about {self.target.display_name}.", view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.stop()
+        await interaction.response.edit_message(content="Okay, nothing was erased.", view=None)
+
+
+class MemoryGroup(app_commands.Group):
+    """See and control what Theo remembers. Everyone can manage their own memories."""
+
+    def __init__(self, bot: "TheoBot") -> None:
+        super().__init__(name="memory", description="What Theo remembers about you", guild_only=True)
+        self.bot = bot
+
+    @app_commands.command(name="view", description="See what Theo remembers about you (only you can see this)")
+    async def view(self, interaction: discord.Interaction) -> None:
+        lines = self.bot.memory.view(interaction.user)
+        r = self.bot.memory.store.rapport(self.bot.memory.person(interaction.user))
+        head = f"Talked {r['interactions']} times" + (f" · nickname **{r['nickname']}**" if r["nickname"] else "") + "\n" if r else ""
+        body = "\n".join(lines) or "Nothing yet."
+        await interaction.response.send_message(_clip(head + body + "\n\n`/memory forget id:<number>` removes one."), ephemeral=True)
+
+    @app_commands.command(name="forget", description="Make Theo forget one memory (use the # from /memory view)")
+    @app_commands.describe(id="The number shown in /memory view", permanently="Erase it completely instead of keeping it as history")
+    async def forget(self, interaction: discord.Interaction, id: int, permanently: bool = True) -> None:
+        mem = self.bot.memory
+        fact = mem.store.get_fact(id)
+        if fact is None or fact.subject != mem.person(interaction.user):
+            await interaction.response.send_message("No memory with that number is about you.", ephemeral=True)
+            return
+        mem.store.forget_fact(id, hard=permanently, actor=f"user:{interaction.user.id}")
+        await interaction.response.send_message("Forgotten." if permanently else "Okay, I won't use it any more.", ephemeral=True)
+
+    @app_commands.command(name="export", description="Download everything Theo remembers about you")
+    async def export(self, interaction: discord.Interaction) -> None:
+        data = self.bot.memory.export(interaction.user).encode()
+        await interaction.response.send_message("Here is everything I have about you.", ephemeral=True,
+                                                file=discord.File(io.BytesIO(data), filename="theo-memory.json"))
+
+    @app_commands.command(name="wipe", description="Erase everything Theo remembers about you")
+    @app_commands.describe(user="(admins only) erase someone else's memories")
+    async def wipe(self, interaction: discord.Interaction, user: Optional[discord.Member] = None) -> None:
+        target = interaction.user
+        if user is not None and user.id != interaction.user.id:
+            if not self.bot.access.can(interaction.user, Level.ADMIN, interaction.guild):
+                await interaction.response.send_message("Only admins can erase someone else's memories.", ephemeral=True)
+                return
+            target = user
+        await interaction.response.send_message(
+            f"This permanently erases everything I remember about **{target.display_name}**. Sure?",
+            view=WipeConfirm(self.bot, interaction.user.id, target), ephemeral=True)
+
+    @app_commands.command(name="stats", description="Memory size and recent changes")
+    @require(Level.ADMIN)
+    async def stats(self, interaction: discord.Interaction) -> None:
+        st = self.bot.memory.store.stats()
+        log_lines = [f"`{r['action']}` {r['target']} by {r['actor']}" for r in self.bot.memory.store.audit_log(8)]
+        await interaction.response.send_message(
+            "**memory** " + " · ".join(f"{k} {v}" for k, v in st.items()) + "\n" + "\n".join(log_lines), ephemeral=True)
+
+
 def register_commands(bot: "TheoBot") -> None:
     tree = bot.tree
     tree.add_command(TTSGroup(bot))
     tree.add_command(AccessGroup(bot))
+    tree.add_command(MemoryGroup(bot))
 
     @tree.command(name="stt", description="Switch the speech-recognition model (bigger = more accurate, slower)")
     @app_commands.describe(model="tiny is fastest, medium is most accurate")

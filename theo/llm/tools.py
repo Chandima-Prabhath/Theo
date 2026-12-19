@@ -433,4 +433,121 @@ def build_default_registry() -> ToolRegistry:
         ctx.bot.settings.set(wake_mode=mode)
         return f"Wake mode is now {mode}."
 
+    # ------------------------------------------------------------------
+    # memory tools
+    # ------------------------------------------------------------------
+
+    def _private_ok(ctx: ToolContext) -> bool:
+        # private memories are only voiced when the person is alone with Theo (or in a DM)
+        if ctx.guild is None:
+            return True
+        others = [m for m in ctx.voice_members if m.id != getattr(ctx.speaker, "id", 0)]
+        return bool(ctx.voice_members) and not others
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "remember",
+                "description": (
+                    "Save something worth keeping long-term, when someone asks you to remember it or tells you "
+                    "something important about themselves (name, job, plans, likes, boundaries). Don't use it for "
+                    "small talk, and never for passwords or secrets. Normal chats are remembered automatically."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "fact": {"type": "string", "description": "Short statement, e.g. 'Alex has a driving test on Friday'"},
+                        "about": {"type": "string", "description": "Whose fact: omit for the speaker; a name, or 'group'"},
+                        "private": {"type": "boolean", "description": "True for sensitive things to mention only one-on-one"},
+                    },
+                    "required": ["fact"],
+                },
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def remember(ctx: ToolContext, args: dict) -> str:
+        if ctx.bot is None or ctx.speaker is None:
+            return "Memory is not available."
+        return ctx.bot.memory.remember(
+            ctx.speaker, ctx.guild, str(args.get("fact") or ""), about=str(args.get("about") or ""),
+            private=bool(args.get("private")), can_write_others=ctx.level >= Level.TRUSTED)
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "recall",
+                "description": (
+                    "Look up what you remember about a topic or person (e.g. 'Sam's favourite game', 'game night'). "
+                    "Your system notes already hold the most relevant memories, so use this only to dig deeper."
+                ),
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def recall(ctx: ToolContext, args: dict) -> str:
+        if ctx.bot is None or ctx.speaker is None:
+            return "Memory is not available."
+        return ctx.bot.memory.recall(ctx.speaker, ctx.guild, [ctx.speaker, *ctx.voice_members],
+                                     str(args.get("query") or ""), private_ok=_private_ok(ctx))
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "forget",
+                "description": (
+                    "Forget something you remember about the speaker, when they ask you to forget or stop using it. "
+                    "If several memories match you'll get the options: ask which one. Set permanently=true only if "
+                    "they want it erased completely."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {"what": {"type": "string"}, "permanently": {"type": "boolean"}},
+                    "required": ["what"],
+                },
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def forget(ctx: ToolContext, args: dict) -> str:
+        if ctx.bot is None or ctx.speaker is None:
+            return "Memory is not available."
+        return ctx.bot.memory.forget(ctx.speaker, str(args.get("what") or ""), permanently=bool(args.get("permanently")))
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "what_do_you_know_about_me",
+                "description": "Tell the speaker what you remember about them.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def what_do_you_know_about_me(ctx: ToolContext, args: dict) -> str:
+        if ctx.bot is None or ctx.speaker is None:
+            return "Memory is not available."
+        return ctx.bot.memory.profile(ctx.speaker, ctx.guild, private_ok=_private_ok(ctx))
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "set_nickname",
+                "description": "Remember what the speaker likes to be called.",
+                "parameters": {"type": "object", "properties": {"nickname": {"type": "string"}}, "required": ["nickname"]},
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def set_nickname(ctx: ToolContext, args: dict) -> str:
+        if ctx.bot is None or ctx.speaker is None:
+            return "Memory is not available."
+        return ctx.bot.memory.set_nickname(ctx.speaker, str(args.get("nickname") or ""))
+
     return registry

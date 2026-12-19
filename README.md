@@ -217,6 +217,17 @@ cut into sentences, and playback starts as soon as the first one is ready.
 A voice picked with `/tts voice` (an Edge voice) always uses Edge; `phonon:Zoey`
 forces Phonon. `/tts engine` changes the order live.
 
+## Memory and personality
+
+Theo remembers people between conversations: who they are, what they like, how
+they want to be addressed, who their friends are and what they said they would
+do ("how did the exam go?"). It is a small SQLite database (`theo_memory.db`),
+with privacy rules (private things are only used one-on-one, secrets are never
+stored) and per-person control: `/memory view | forget | export | wipe`. How it
+works and why: [docs/MEMORY.md](docs/MEMORY.md). Personality lives in
+`theo/llm/prompts.py`; add your own touches with `THEO_PERSONA_EXTRA`
+(for example *"You are a woman called Theo who loves astronomy."*).
+
 ## Who is Theo talking to?
 
 With one human in the channel Theo just answers. With several people he works

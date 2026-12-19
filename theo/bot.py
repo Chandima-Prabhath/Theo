@@ -30,6 +30,7 @@ from theo.settings import SettingsStore
 from theo import clock
 from theo.llm import prompts
 from theo.llm.failover import FailoverLLM
+from theo.memory.manager import MemoryManager
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
@@ -56,6 +57,7 @@ class TheoBot(commands.Bot):
         self.access = AccessManager(cfg, self.settings)
         self._prepared = False
         self.nim = FailoverLLM(cfg)
+        self.memory = MemoryManager(cfg, self.nim)
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
         self.tts = TTSRouter(cfg, self.voices)
@@ -169,6 +171,10 @@ class TheoBot(commands.Bot):
 
     async def close(self) -> None:
         try:
+            await self.memory.stop()  # consolidate open conversations before exiting
+        except Exception:  # noqa: BLE001
+            log.exception("memory shutdown failed")
+        try:
             await asyncio.to_thread(self.stt.close)
         except Exception:  # noqa: BLE001
             log.exception("STT close failed")
@@ -184,6 +190,8 @@ class TheoBot(commands.Bot):
             (log.info if note.startswith("ready") else log.warning)("ollama: %s", note)
         if not self._prepared:  # on_ready also fires after reconnects
             self._prepared = True
+            self.memory.start()
+            log.info("memory: %s", self.memory.store.stats() if self.cfg.memory_enabled else "disabled")
             await self._prepare_all()
         log.info(
             "tools: %s | wake words: %s | unlock window: %ss",
@@ -293,6 +301,8 @@ class TheoBot(commands.Bot):
                 await session.stop()
             except Exception:  # noqa: BLE001
                 log.exception("session teardown error")
+            # remember the call in the background; it must not delay leaving
+            asyncio.create_task(self.memory.close_scene(guild_id), name="theo-memory-flush")
 
     async def on_voice_state_update(self, member, before, after) -> None:
         session = self.sessions.get(member.guild.id)
@@ -304,6 +314,16 @@ class TheoBot(commands.Bot):
             elif before.channel and after.channel.id != before.channel.id:
                 await self.teardown_session(member.guild.id, "bot was moved")
             return
+        joined = (
+            not member.bot
+            and after.channel is not None
+            and after.channel.id == session.channel.id
+            and (before.channel is None or before.channel.id != after.channel.id)
+        )
+        if joined:
+            hint = self.memory.greeting_hint(member, member.guild)
+            if hint:
+                asyncio.create_task(session.greet(member, hint), name="theo-greet")
         # auto-leave when nobody is left to talk to
         humans = [
             m
@@ -335,6 +355,7 @@ class TheoBot(commands.Bot):
             reply = "Something went wrong on my side. Try again in a moment."
         for chunk in _chunks(reply or "...", MAX_MESSAGE):
             await message.reply(chunk, mention_author=False)
+        self.memory.observe(message.author, message.guild, content, reply or "", [message.author], dm=message.guild is None)
         session = self.sessions.get(message.guild.id) if message.guild else None
         if session is not None:  # a tool may have asked to leave / reset
             if session.leave_requested:
@@ -357,12 +378,18 @@ class TheoBot(commands.Bot):
                 voice_members = [m for m in session.channel.members if not m.bot]
             except Exception:  # noqa: BLE001
                 voice_members = []
+        present = [message.author, *[m for m in voice_members if m.id != message.author.id]]
         history.set_system(
             prompts.text_prompt(
                 speaker=message.author.display_name,
                 username=message.author.name,
                 level=level.label,
                 now=clock.describe(self.cfg.timezone),
+                memory=self.memory.context_for(
+                    message.author, message.guild, present, content, private_ok=message.guild is None
+                ),
+                mood=prompts.mood_line(clock.now(self.cfg.timezone)),
+                persona_extra=self.cfg.persona_extra,
             )
         )
         history.add("user", f"[{message.author.display_name}]: {content}")
