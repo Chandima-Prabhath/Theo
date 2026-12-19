@@ -42,6 +42,7 @@ def main() -> None:
     )
     # voice-recv logs every gateway payload's unknown keys (e.g. 'seq') at INFO
     logging.getLogger("discord.ext.voice_recv.gateway").setLevel(logging.WARNING)
+    logging.getLogger("discord.ext.voice_recv.reader").setLevel(logging.WARNING)  # rtcp spam
     log = logging.getLogger("theo")
 
     for problem in (*cfg.validate(), *preflight()):

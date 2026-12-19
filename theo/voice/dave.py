@@ -47,9 +47,18 @@ def make_dave_decrypt(inner, vc, media_audio):
             now = time.monotonic()
             if now - stats["last_log"] > 5:  # rate-limit: ~50 frames/s per speaker
                 stats["last_log"] = now
+                try:
+                    info = (
+                        f"ready={session.ready} status={session.status} "
+                        f"epoch={session.epoch} members={session.get_user_ids()} "
+                        f"proto={conn.dave_protocol_version} "
+                        f"pending={conn.dave_pending_transitions}"
+                    )
+                except Exception as diag_exc:  # noqa: BLE001
+                    info = f"(diagnostics unavailable: {diag_exc})"
                 log.warning(
-                    "DAVE decrypt failed for user %s (ok=%d fail=%d): %s",
-                    user_id, stats["ok"], stats["fail"], exc,
+                    "DAVE decrypt failed for user %s (ok=%d fail=%d): %s | %s",
+                    user_id, stats["ok"], stats["fail"], exc, info,
                 )
             # Never hand an undecryptable frame to the Opus decoder. Typically
             # NoDecryptorForUser: the MLS group has not admitted that speaker yet.
