@@ -51,8 +51,9 @@ def make_dave_decrypt(inner, vc, media_audio):
                     "DAVE decrypt failed for user %s (ok=%d fail=%d): %s",
                     user_id, stats["ok"], stats["fail"], exc,
                 )
-            # A frame without the DAVE marker is plain Opus (passthrough window).
-            return data if not data.endswith(DAVE_MAGIC) else OPUS_SILENCE
+            # Never hand an undecryptable frame to the Opus decoder. Typically
+            # NoDecryptorForUser: the MLS group has not admitted that speaker yet.
+            return OPUS_SILENCE
 
     return decrypt_rtp
 
@@ -75,3 +76,29 @@ def install_dave_decrypt(vc) -> bool:
     decryptor._theo_dave = True
     log.info("DAVE receive decryption installed")
     return True
+
+
+def harden_decoder() -> None:
+    """Make voice-recv survive a bad packet.
+
+    An OpusError inside the PacketRouter thread is fatal there: the thread dies
+    and the sink is cleaned up, so Theo silently stops listening. Substitute
+    20 ms of silence instead.
+    """
+    from discord.opus import OpusError
+    from discord.ext.voice_recv import opus as vr_opus
+
+    cls = vr_opus.PacketDecoder
+    if getattr(cls, "_theo_hardened", False):
+        return
+    original = cls._decode_packet
+
+    def safe_decode(self, packet):
+        try:
+            return original(self, packet)
+        except OpusError as exc:
+            log.debug("dropping undecodable packet: %s", exc)
+            return packet, b"\x00" * 3840  # 960 samples * 2 ch * 2 bytes
+
+    cls._decode_packet = safe_decode
+    cls._theo_hardened = True

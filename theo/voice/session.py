@@ -26,7 +26,7 @@ from theo.config import Config
 from theo.llm.client import NIMClient
 from theo.llm.history import ConversationHistory
 from theo.llm.tools import ToolContext, ToolRegistry
-from theo.voice.dave import install_dave_decrypt
+from theo.voice.dave import harden_decoder, install_dave_decrypt
 from theo.voice.receiver import TheoSink
 from theo.voice.stt import MoonshineSTT
 from theo.voice.tts import EdgeTTS
@@ -146,6 +146,7 @@ class VoiceSession:
                 self._on_utterance,
                 self._on_barge_in,
             )
+            harden_decoder()
             self.voice.listen(self.sink)
             install_dave_decrypt(self.voice)
             self._worker_task = asyncio.create_task(
