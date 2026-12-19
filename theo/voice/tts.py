@@ -6,6 +6,7 @@ handles any language, so unmapped languages still work.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import edge_tts
@@ -48,11 +49,24 @@ class EdgeTTS:
         text = text.replace("\r", " ").replace("\n", " ").strip()
         if not text:
             return b""
-        voice = self.voice_for(language)
-        communicate = edge_tts.Communicate(text, voice)
-        chunks = bytearray()
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                chunks.extend(chunk["data"])
-        log.debug("edge-tts %s: %d bytes", voice, len(chunks))
-        return bytes(chunks)
+        voices = [self.voice_for(language)]
+        if self.cfg.tts_default_voice not in voices:
+            voices.append(self.cfg.tts_default_voice)  # fallback if the mapped voice fails
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            voice = voices[min(attempt, len(voices) - 1)] if attempt else voices[0]
+            try:
+                chunks = bytearray()
+                communicate = edge_tts.Communicate(text, voice)
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        chunks.extend(chunk["data"])
+                if chunks:
+                    log.debug("edge-tts %s: %d bytes", voice, len(chunks))
+                    return bytes(chunks)
+                last_exc = RuntimeError("edge-tts returned no audio")
+            except Exception as exc:  # noqa: BLE001 - network / service errors
+                last_exc = exc
+            log.warning("edge-tts attempt %d/3 failed (%s): %r", attempt + 1, voice, last_exc)
+            await asyncio.sleep(0.5 * (attempt + 1))
+        raise RuntimeError(f"edge-tts failed after 3 attempts: {last_exc!r}")

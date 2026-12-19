@@ -17,9 +17,9 @@ from discord.ext import voice_recv
 
 from theo.config import Config
 from theo.voice.vad import (
+    Decimator48to16,
     FrameAssembler,
     SpeechTracker,
-    pcm48k_stereo_to_pcm16k_mono,
     pcm16k_to_float32,
 )
 
@@ -48,6 +48,7 @@ class TheoSink(voice_recv.AudioSink):
         self._on_barge_in = on_barge_in  # async (member)
         self._trackers: dict[int, SpeechTracker] = {}
         self._assemblers: dict[int, FrameAssembler] = {}
+        self._decimators: dict[int, Decimator48to16] = {}
         self._members: dict[int, Any] = {}
         self._barge_in_fired = False
         self._last_packet: dict[int, float] = {}
@@ -75,6 +76,7 @@ class TheoSink(voice_recv.AudioSink):
         self._stop.set()
         self._trackers.clear()
         self._assemblers.clear()
+        self._decimators.clear()
         self._members.clear()
 
     # ----------------------------------------------------------------- guts
@@ -88,7 +90,10 @@ class TheoSink(voice_recv.AudioSink):
         pcm = data.pcm
         if not pcm:
             return
-        mono16 = pcm48k_stereo_to_pcm16k_mono(bytes(pcm))
+        decimator = self._decimators.get(user.id)
+        if decimator is None:
+            decimator = self._decimators[user.id] = Decimator48to16()
+        mono16 = decimator.push(bytes(pcm))
         if not mono16:
             return
 
@@ -127,6 +132,7 @@ class TheoSink(voice_recv.AudioSink):
                         continue
                     utterance = tracker.flush()
                     self._assemblers.pop(uid, None)
+                    self._decimators.pop(uid, None)
                     if utterance:
                         self._submit_utterance(
                             self._members.get(uid), pcm16k_to_float32(utterance)

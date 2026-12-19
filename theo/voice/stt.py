@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
+import wave
+from pathlib import Path
 
 import numpy as np
 
@@ -117,11 +120,47 @@ class MoonshineSTT:
                     log.exception("failed to close transcriber")
                 self._transcriber = None
 
+    @staticmethod
+    def prepare(audio: np.ndarray) -> np.ndarray:
+        """Condition an utterance for the recognizer.
+
+        Discord voice is often quiet and clipped at the edges: remove DC,
+        normalize the level (bounded gain so noise is not blown up), and pad
+        with a little silence so the first/last phoneme is not at the border.
+        """
+        a = np.asarray(audio, dtype=np.float32)
+        if a.size == 0:
+            return a
+        a = a - a.mean()
+        peak = float(np.abs(a).max())
+        if peak > 1e-4:
+            a = a * min(10.0, 0.8 / peak)
+        pad = np.zeros(int(0.3 * SAMPLE_RATE), dtype=np.float32)
+        return np.concatenate([pad, a, pad])
+
+    def _save_debug(self, audio: np.ndarray) -> None:
+        try:
+            d = Path("debug_audio")
+            d.mkdir(exist_ok=True)
+            path = d / f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(SAMPLE_RATE)
+                w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+        except Exception:  # noqa: BLE001
+            log.exception("could not save debug audio")
+
     def transcribe(self, audio: np.ndarray) -> tuple[str, str | None]:
         """audio: float32 mono 16 kHz. Returns (text, language_code)."""
         tr = self._ensure()
-        samples = np.clip(audio, -1.0, 1.0).astype(np.float32).tolist()
+        prepared = self.prepare(audio)
+        if self.cfg.debug_save_audio:
+            self._save_debug(prepared)
+        samples = np.clip(prepared, -1.0, 1.0).astype(np.float32).tolist()
+        t0 = time.monotonic()
         with self._lock:  # serialize the shared C handle across sessions
             transcript = tr.transcribe_without_streaming(samples, SAMPLE_RATE)
         text = " ".join(line.text.strip() for line in transcript.lines).strip()
+        log.debug("stt %.2fs for %.1fs audio", time.monotonic() - t0, audio.size / SAMPLE_RATE)
         return text, self.cfg.stt_language

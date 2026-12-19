@@ -25,3 +25,4 @@ theo_*.mp3
 .idea/
 .vscode/
 .DS_Store
+debug_audio/

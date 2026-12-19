@@ -227,8 +227,9 @@ class VoiceSession:
             return
         log.info("STT %s (lang=%s, %.1fs): %r", member.display_name, language, duration, text)
 
-        if not self.unlock.is_unlocked(member.id):
+        if self._needs_wake_word() and not self.unlock.is_unlocked(member.id):
             if not self.wake.detect(text):
+                log.info("no wake word in %r; ignoring", text)
                 return
             self.unlock.unlock(member.id)
             prompt = self.wake.strip(text)
@@ -240,6 +241,7 @@ class VoiceSession:
             prompt = self.wake.strip(text) or text
 
         self.state = THINKING
+        t0 = time.monotonic()
         try:
             reply = await self._run_turn(member, prompt, language)
         except Exception:  # noqa: BLE001
@@ -247,6 +249,7 @@ class VoiceSession:
             reply = "Sorry, my brain glitched on that one. Say that again?"
         if not reply:
             reply = "Mm, I did not have anything to add there."
+        log.info("LLM reply (%.1fs): %r", time.monotonic() - t0, reply)
 
         self.state = SPEAKING
         try:
@@ -254,6 +257,15 @@ class VoiceSession:
         finally:
             self._last_playback_end = time.monotonic()
             self.state = LISTENING
+
+    def _needs_wake_word(self) -> bool:
+        mode = self.cfg.wake_mode
+        if mode == "always":
+            return True
+        if mode == "off":
+            return False
+        # auto: a 1:1 call needs no wake word, a busy channel does
+        return len(self._human_members()) > 1
 
     # ------------------------------------------------------------------- LLM
 
@@ -317,9 +329,12 @@ class VoiceSession:
     async def speak(self, text: str, language: str | None = None) -> None:
         if not self.voice:
             return
+        t0 = time.monotonic()
         mp3 = await self.tts.synthesize(text, language)
         if not mp3:
+            log.warning("TTS produced no audio for %r", text[:60])
             return
+        log.info("TTS ready (%.1fs, %d KB)", time.monotonic() - t0, len(mp3) // 1024)
         fd, path = tempfile.mkstemp(suffix=".mp3", prefix="theo_")
         os.close(fd)
         try:

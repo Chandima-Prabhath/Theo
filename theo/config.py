@@ -82,6 +82,12 @@ class Config:
     history_max_messages: int
     log_level: str
 
+    # "auto": wake word only needed when 2+ humans are in the channel;
+    # "always": wake word every time; "off": every utterance is for Theo
+    wake_mode: str = "auto"
+    # write what the recognizer actually hears to ./debug_audio/*.wav
+    debug_save_audio: bool = False
+
     @classmethod
     def load(cls) -> "Config":
         load_dotenv()
@@ -97,7 +103,7 @@ class Config:
             nim_reasoning_effort=os.environ.get("NIM_REASONING_EFFORT", "none"),
             nim_max_tool_iterations=_int("NIM_MAX_TOOL_ITERATIONS", 4),
             stt_language=os.environ.get("STT_LANGUAGE", "en").strip().lower(),
-            stt_model=os.environ.get("STT_MODEL", "tiny-streaming"),
+            stt_model=os.environ.get("STT_MODEL", "small-streaming"),
             tts_default_voice=os.environ.get(
                 "EDGE_TTS_VOICE", "en-US-EmmaMultilingualNeural"
             ),
@@ -107,12 +113,14 @@ class Config:
             vad_silence_ms=_int("VAD_SILENCE_MS", 700),
             vad_min_speech_ms=_int("VAD_MIN_SPEECH_MS", 250),
             vad_max_utterance_s=_float("VAD_MAX_UTTERANCE_S", 15.0),
-            vad_pre_roll_ms=_int("VAD_PRE_ROLL_MS", 240),
+            vad_pre_roll_ms=_int("VAD_PRE_ROLL_MS", 420),
             barge_in_enabled=_bool("BARGE_IN", True),
             barge_in_min_speech_ms=_int("BARGE_IN_MIN_SPEECH_MS", 300),
             echo_guard_ms=_int("ECHO_GUARD_MS", 400),
             history_max_messages=_int("HISTORY_MAX_MESSAGES", 40),
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
+            wake_mode=os.environ.get("WAKE_MODE", "auto").strip().lower(),
+            debug_save_audio=_bool("DEBUG_SAVE_AUDIO", False),
         )
 
     def validate(self) -> list[str]:
@@ -127,4 +135,6 @@ class Config:
                 f"STT_LANGUAGE '{self.stt_language}' has no moonshine model; "
                 f"choose one of: {', '.join(STT_LANGUAGES)}"
             )
+        if self.wake_mode not in {"auto", "always", "off"}:
+            problems.append(f"WAKE_MODE '{self.wake_mode}' must be auto, always or off")
         return problems

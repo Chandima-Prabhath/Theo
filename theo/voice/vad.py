@@ -36,6 +36,45 @@ def pcm48k_stereo_to_pcm16k_mono(data: bytes) -> bytes:
     return np.round(mono16).clip(-32768, 32767).astype(np.int16).tobytes()
 
 
+def _lowpass_taps(num_taps: int = 95, cutoff_hz: float = 7000.0, fs: float = 48000.0) -> np.ndarray:
+    """Windowed-sinc low-pass FIR (unity DC gain) for the 48k -> 16k decimation."""
+    n = np.arange(num_taps) - (num_taps - 1) / 2.0
+    fc = cutoff_hz / fs
+    h = 2 * fc * np.sinc(2 * fc * n) * np.hamming(num_taps)
+    return (h / h.sum()).astype(np.float32)
+
+
+_TAPS = _lowpass_taps()
+
+
+class Decimator48to16:
+    """Stateful 48 kHz stereo s16le -> 16 kHz mono s16le with anti-aliasing.
+
+    Plain 3-sample averaging (the old approach) folds everything above 8 kHz
+    back into the speech band, which measurably hurts recognition. This keeps
+    filter history across the 20 ms chunks Discord delivers, so chunk
+    boundaries are seamless.
+    """
+
+    def __init__(self) -> None:
+        self._tail = np.zeros(len(_TAPS) - 1, dtype=np.float32)
+        self._phase = 0  # offset of the next sample to keep within the next chunk
+
+    def push(self, data: bytes) -> bytes:
+        a = np.frombuffer(data, dtype=np.int16)
+        if a.size % 2:
+            a = a[:-1]
+        if a.size == 0:
+            return b""
+        mono = a.reshape(-1, 2).astype(np.float32).mean(axis=1)
+        x = np.concatenate([self._tail, mono])
+        y = np.convolve(x, _TAPS, mode="valid")  # len(y) == len(mono)
+        self._tail = x[-(len(_TAPS) - 1):]
+        out = y[self._phase::3]
+        self._phase = (self._phase - y.size) % 3
+        return np.round(out).clip(-32768, 32767).astype(np.int16).tobytes()
+
+
 class FrameAssembler:
     """Turns arbitrary-size PCM chunks into fixed FRAME_BYTES blocks."""
 
