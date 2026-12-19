@@ -38,7 +38,7 @@ on ~1-2 GB RAM and 2+ CPU cores.
 
 ## Quickstart
 
-**Prereqs**: Python 3.10+ (3.12 tested), `ffmpeg` on PATH, git.
+**Prereqs**: Python 3.10+ (3.12 tested — stick to 3.12 if you can), `ffmpeg` on PATH, git.
 
 ```bash
 git clone https://github.com/Chandima-Prabhath/Theo.git
@@ -117,6 +117,7 @@ All knobs live in `.env` — see `.env.example` for the annotated list. Highligh
 
 ## Known caveats
 
+- `webrtcvad-wheels` ships prebuilt wheels only for already-released CPython versions. On a brand-new Python (e.g. 3.15) pip falls back to compiling it from source, which needs the Python dev headers — `sudo apt install python3-dev` (Debian/Ubuntu) or `sudo dnf install python3-devel` (Fedora); the build then fails with `Python.h: No such file or directory` when they are missing. A 3.12 venv (`uv venv --python 3.12`) skips the compiler entirely.
 - `discord-ext-voice-recv` is **experimental** (upstream is aware; it's the
   recommended path for voice-receive in the discord.py ecosystem). A
   watchdog/heartbeat for long sessions is on the roadmap.
