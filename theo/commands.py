@@ -5,8 +5,8 @@ voice styling needs ``trusted``; models, wake mode and role mapping need
 ``admin`` (Discord Administrator / Manage Server count as admin). Changes apply
 immediately and are saved to settings.json, so they survive a restart.
 
-    /tts browse|voice|voices|speed|pitch|volume|test|reset
-    /stt model        /wake mode        /llm model temperature
+    /tts browse|voice|voices|engine|speed|pitch|volume|test|reset
+    /stt model        /wake mode        /llm provider model primary temperature
     /settings [reset]
     /access role|clear|default|list|whoami
 """
@@ -209,6 +209,17 @@ class TTSGroup(app_commands.Group):
     async def _browse_country_ac(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         return self._country_choices(interaction, current)
 
+    @app_commands.command(name="engine", description="Choose which speech engine Theo tries first")
+    @app_commands.describe(order="phonon first (fast, self-hosted) or edge first (cloud)")
+    @require(Level.ADMIN)
+    async def engine(self, interaction: discord.Interaction, order: Literal["phonon,edge", "edge,phonon", "edge"]) -> None:
+        if "phonon" in order and not self.bot.tts.phonon.enabled:
+            await interaction.response.send_message(
+                "Phonon is not configured. Set `PHONON_BASE_URL` in `.env` and restart.", ephemeral=True)
+            return
+        self.bot.settings.set(tts_order=order)
+        await interaction.response.send_message(f"Speech engines: `{order}`.", ephemeral=True)
+
     # ---- tuning -----------------------------------------------------------
 
     @app_commands.command(name="speed", description="Speaking speed (0 = normal)")
@@ -327,10 +338,11 @@ def settings_text(bot: "TheoBot") -> str:
     lines = [
         f"**voice** `{bot.tts.voice_for(c.stt_language)}`"
         + (" (chosen)" if c.tts_voice_override else " (default)"),
+        f"**tts engines** {bot.tts.status_line()}",
         f"**tts tuning** speed `{c.tts_rate}` · pitch `{c.tts_pitch}` · volume `{c.tts_volume}`",
         f"**stt** `moonshine {c.stt_model}` ({c.stt_language})",
         f"**wake** `{c.wake_mode}` · word(s): {', '.join(c.wake_words)} · window {c.unlock_seconds}s",
-        f"**llm** `{c.nim_model}` · temperature `{c.nim_temperature}`",
+        f"**llm** {' → '.join(f'`{n}`' for n in c.providers)} · nim `{c.nim_model}` · ollama `{c.ollama_model}` · temperature `{c.nim_temperature}`",
         f"**saved overrides** {', '.join(bot.settings.overrides) or 'none'}",
         f"**voice catalog** {len(bot.voices)} voices ({bot.voices.source}) · "
         f"{len(bot.voices.languages())} languages · {len(bot.voices.countries())} countries",
@@ -436,35 +448,47 @@ def register_commands(bot: "TheoBot") -> None:
         bot.settings.set(wake_mode=mode)
         await interaction.response.send_message(f"Wake mode: `{mode}`.", ephemeral=True)
 
-    @tree.command(name="llm", description="Change the language model or its temperature")
-    @app_commands.describe(model="NIM model id, e.g. meta/llama-3.1-70b-instruct", temperature="0 precise … 2 creative")
+    @tree.command(name="llm", description="Change the language model, provider order or temperature")
+    @app_commands.describe(
+        provider="Which provider the model belongs to (default: nim)",
+        model="Model id, e.g. meta/llama-3.1-70b-instruct (nim) or qwen2.5:3b (ollama)",
+        temperature="0 precise … 2 creative",
+        primary="Provider to try first; the other one becomes the fallback",
+    )
     @require(Level.ADMIN)
     @app_commands.guild_only()
     async def llm_cmd(
         interaction: discord.Interaction,
+        provider: Literal["nim", "ollama"] = "nim",
         model: Optional[str] = None,
         temperature: Optional[app_commands.Range[float, 0.0, 2.0]] = None,
+        primary: Optional[Literal["nim", "ollama"]] = None,
     ) -> None:
-        if model is None and temperature is None:
+        if model is None and temperature is None and primary is None:
             await interaction.response.send_message(
-                f"Current: `{bot.cfg.nim_model}` at temperature `{bot.cfg.nim_temperature}`.", ephemeral=True)
+                "\n".join(bot.nim.status_lines()) + f"\ntemperature `{bot.cfg.nim_temperature}`", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         changes: dict = {}
         if model:
-            previous = bot.cfg.nim_model
-            bot.cfg.nim_model = model.strip()
-            try:  # prove the model answers before keeping it
+            attr = "nim_model" if provider == "nim" else "ollama_model"
+            previous = getattr(bot.cfg, attr)
+            setattr(bot.cfg, attr, model.strip())
+            try:  # prove the model answers (this provider only, no fallback) before keeping it
                 await asyncio.to_thread(
-                    bot.nim.chat, [{"role": "user", "content": "Reply with: ok"}], None,
-                    stream=False, max_tokens=16)
+                    bot.nim.providers[provider].chat, [{"role": "user", "content": "Reply with: ok"}], None,
+                    stream=False, max_tokens=16, attempts=1)
             except Exception as exc:  # noqa: BLE001
-                bot.cfg.nim_model = previous
-                await interaction.followup.send(f"`{model}` did not work: `{exc}`. Kept `{previous}`.")
+                setattr(bot.cfg, attr, previous)
+                await interaction.followup.send(f"`{model}` did not work on {provider}: `{exc}`. Kept `{previous}`.")
                 return
-            changes["nim_model"] = bot.cfg.nim_model
+            changes[attr] = getattr(bot.cfg, attr)
         if temperature is not None:
             changes["nim_temperature"] = float(temperature)
+        if primary:
+            others = [n for n in bot.cfg.providers if n != primary]
+            changes["llm_order"] = ",".join([primary, *others] if others else [primary, "nim" if primary == "ollama" else "ollama"])
+            bot.nim.mark_ok(primary)
         bot.settings.set(**changes)
         await interaction.followup.send("Updated: " + ", ".join(f"{k}=`{v}`" for k, v in changes.items()))
 

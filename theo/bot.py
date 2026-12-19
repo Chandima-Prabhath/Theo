@@ -27,13 +27,15 @@ from theo.access import AccessDenied, AccessManager, Level, require
 from theo.commands import register_commands, settings_text
 from theo.config import Config
 from theo.settings import SettingsStore
-from theo.llm.client import NIMClient
+from theo import clock
+from theo.llm import prompts
+from theo.llm.failover import FailoverLLM
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
-from theo.voice.tts import EdgeTTS
+from theo.voice.router import TTSRouter
 from theo.voice.voices import VoiceCatalog
 
 log = logging.getLogger("theo.bot")
@@ -53,10 +55,10 @@ class TheoBot(commands.Bot):
         self.settings.load()  # saved /commands changes override .env
         self.access = AccessManager(cfg, self.settings)
         self._prepared = False
-        self.nim = NIMClient(cfg)
+        self.nim = FailoverLLM(cfg)
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
-        self.tts = EdgeTTS(cfg, self.voices)
+        self.tts = TTSRouter(cfg, self.voices)
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict[int, ConversationHistory] = {}
@@ -174,6 +176,12 @@ class TheoBot(commands.Bot):
 
     async def on_ready(self) -> None:
         log.info("logged in as %s (%s)", self.user, self.user.id)
+        if self.tts.phonon.enabled:
+            note = await self.tts.probe()
+            (log.info if note.startswith("ready") else log.warning)("phonon tts: %s", note)
+        if "ollama" in self.cfg.providers:
+            note = await asyncio.to_thread(self.nim.providers["ollama"].probe)
+            (log.info if note.startswith("ready") else log.warning)("ollama: %s", note)
         if not self._prepared:  # on_ready also fires after reconnects
             self._prepared = True
             await self._prepare_all()
@@ -234,6 +242,7 @@ class TheoBot(commands.Bot):
         lines = [
             f"**you** access level `{self.access.level_of(interaction.user, interaction.guild).label}`",
             settings_text(self),
+            *(f"**llm** {line}" for line in self.nim.status_lines()),
             f"**tools** {', '.join(self.registry.names())}",
             f"**barge-in** {'on' if self.cfg.barge_in_enabled else 'off'}",
         ]
@@ -348,15 +357,13 @@ class TheoBot(commands.Bot):
                 voice_members = [m for m in session.channel.members if not m.bot]
             except Exception:  # noqa: BLE001
                 voice_members = []
-        now = discord.utils.utcnow().astimezone()
         history.set_system(
-            "You are Theo, a friendly AI assistant on Discord (text chat right now, "
-            "not voice). Be helpful and concise; plain text, emojis only sparingly. "
-            "You have tools available; use them when useful. Never invent facts. "
-            "If a tool says PERMISSION DENIED, explain kindly what level is needed.\n"
-            f"Current speaker: {message.author.display_name} "
-            f"(username: {message.author.name}, access level: {level.label}).\n"
-            f"Current time on the host: {now:%A, %Y-%m-%d %H:%M} ({now.tzname()})."
+            prompts.text_prompt(
+                speaker=message.author.display_name,
+                username=message.author.name,
+                level=level.label,
+                now=clock.describe(self.cfg.timezone),
+            )
         )
         history.add("user", f"[{message.author.display_name}]: {content}")
         ctx = ToolContext(

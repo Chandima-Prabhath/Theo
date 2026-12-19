@@ -10,11 +10,11 @@ import logging
 import random
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import discord
 
+from theo import clock
 from theo.access import Level
 
 if TYPE_CHECKING:
@@ -157,8 +157,8 @@ def build_default_registry() -> ToolRegistry:
         }
     )
     async def get_current_time(ctx: ToolContext, args: dict) -> str:
-        now = datetime.now().astimezone()
-        return f"It is {now:%A, %Y-%m-%d %H:%M} ({now.tzname()}), on Theo's host clock."
+        tz = ctx.bot.cfg.timezone if ctx.bot is not None else ""
+        return f"It is {clock.describe(tz)}."
 
     @registry.register(
         {

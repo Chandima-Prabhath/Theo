@@ -189,6 +189,34 @@ minimum access level, enforced in code, not just in the prompt):
 
 Add your own in `theo/llm/tools.py` with `@registry.register(schema, min_level=Level.X)`.
 
+## Language model providers (and the self-hosted backup)
+
+Theo tries the providers in `LLM_PROVIDERS` in order (default `nim,ollama`). If
+NVIDIA is slow, rate-limited or gone, the next one answers, and a provider that
+failed is skipped for `LLM_COOLDOWN_S` seconds so it does not slow every turn.
+`/status` shows which one answered last; `/llm primary:ollama` swaps the order live.
+
+```
+ollama pull qwen2.5:3b        # on the machine that runs Ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:3b
+```
+
+On a CPU use a small model: `qwen2.5:3b` (good default, supports tools),
+`llama3.2:3b`, or `qwen2.5:1.5b` when speed matters more than quality. Models
+without tool support still work, just without tools. To go fully self-hosted set
+`LLM_PROVIDERS=ollama`.
+
+## Speech engines
+
+`TTS_PROVIDERS=phonon,edge`: [Phonon](https://github.com/gradium-ai/xn-ptts)
+(self-hosted, OpenAI-compatible) speaks first, Edge is the fallback and handles
+every language Phonon does not (`PHONON_LANGUAGES`). Set `PHONON_BASE_URL`
+to enable it; Theo checks the server and lists its voices at startup. Replies are
+cut into sentences, and playback starts as soon as the first one is ready.
+A voice picked with `/tts voice` (an Edge voice) always uses Edge; `phonon:Zoey`
+forces Phonon. `/tts engine` changes the order live.
+
 ## Who is Theo talking to?
 
 With one human in the channel Theo just answers. With several people he works

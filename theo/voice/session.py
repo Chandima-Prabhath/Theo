@@ -16,7 +16,6 @@ import logging
 import os
 import tempfile
 import time
-from datetime import datetime
 from typing import TYPE_CHECKING
 
 import discord
@@ -24,14 +23,19 @@ from discord.ext import voice_recv
 
 from theo.access import Level
 from theo.config import Config
-from theo.llm.client import NIMClient
+from theo import clock
+from theo.llm import prompts
+from theo.llm.failover import FailoverLLM
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
+from theo.voice.chunking import split_for_speech
+from theo.voice.router import sniff_ext
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
 from theo.voice.receiver import TheoSink
 from theo.voice.stt import MoonshineSTT
+from theo.voice.transcript import clean, is_noise
 from theo.voice.tts import EdgeTTS
 from theo.voice.wakeword import UnlockWindows, WakeWordDetector
 
@@ -78,7 +82,7 @@ class VoiceSession:
         channel: discord.VoiceChannel,
         stt: MoonshineSTT,
         tts: EdgeTTS,
-        nim: NIMClient,
+        nim: FailoverLLM,
         registry: ToolRegistry,
     ) -> None:
         self.cfg = cfg
@@ -99,6 +103,7 @@ class VoiceSession:
         self.tracker = RoomTracker(cfg.room_context_s, cfg.follow_up_s)
         self._leave_requested = False
         self._reset_requested = False
+        self._interrupted = False
 
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._worker_task: asyncio.Task | None = None
@@ -255,6 +260,7 @@ class VoiceSession:
         if not self._speaking or self.voice is None or not self.voice.is_playing():
             return
         log.info("barge-in: stopping playback for %s", member)
+        self._interrupted = True  # also drop the sentences that are still queued
         try:
             self.voice.stop_playing()
         except Exception:  # noqa: BLE001
@@ -300,6 +306,10 @@ class VoiceSession:
             log.info("STT returned nothing for %.1fs of audio from %s", duration, member)
             return
         log.info("STT %s (lang=%s, %.1fs): %r", member.display_name, language, duration, text)
+        if is_noise(text):
+            log.info("only filler heard; ignoring")
+            return
+        text = clean(text) or text
 
         humans = self._human_members()
         addressing = classify(
@@ -383,41 +393,18 @@ class VoiceSession:
         roster = ", ".join(
             f"{m.display_name} ({self.bot.access.level_of(m, self.guild).label})" for m in humans
         ) or "unknown"
-        now = datetime.now().astimezone()
-        parts = [
-            "You are Theo, a friendly AI assistant participating in a Discord voice call.\n"
-            "- You are speaking out loud: keep replies short and natural "
-            "(1-3 spoken sentences, usually under 60 words), no markdown, no emojis, "
-            "no lists or URLs unless explicitly asked.\n"
-            f"- Mirror the language of the person you are speaking to "
-            f"(currently detected: {language or 'unknown'}).\n"
-            "- You have tools available; use them when useful, then answer from results. "
-            "If a tool says PERMISSION DENIED, explain kindly what level is needed.\n"
-            "- Never invent facts. If you do not know, say so.\n"
-            f"Current speaker: {member.display_name} (username: {member.name}, "
-            f"access level: {level.label}).\n"
-            f"People in the voice channel (access level): {roster}.\n"
-            f"Current time on the host: {now:%A, %Y-%m-%d %H:%M} ({now.tzname()}).\n"
-        ]
-        if len(humans) > 1:
-            parts.append(
-                "- Several people share this call and often talk to each other. "
-                "Address the current speaker by name when it helps, and never mix up who said what.\n"
-            )
-            ctx_lines = self.tracker.format_context(exclude_last_of=member.id)
-            if ctx_lines:
-                parts.append(
-                    "Recent chatter in the room (some of it was NOT meant for you; use it only "
-                    "as background and never repeat private remarks):\n" + ctx_lines + "\n"
-                )
-        if addressing is Addressing.AMBIGUOUS:
-            parts.append(
-                f"- It is unclear whether {member.display_name} is talking to you or to someone "
-                f"else in the channel. If the remark was clearly NOT meant for you, reply with "
-                f"exactly {SILENT_TOKEN} and nothing else. If it could reasonably be for you "
-                "(a question to the room, a request, a follow-up), answer it.\n"
-            )
-        return "".join(parts)
+        return prompts.voice_prompt(
+            speaker=member.display_name,
+            username=member.name,
+            level=level.label,
+            language=language,
+            roster=roster,
+            now=clock.describe(self.cfg.timezone),
+            multi=len(humans) > 1,
+            room_context=self.tracker.format_context(exclude_last_of=member.id) if len(humans) > 1 else "",
+            ambiguous=addressing is Addressing.AMBIGUOUS,
+            silent_token=SILENT_TOKEN,
+        )
 
     async def _run_turn(
         self, member, prompt: str, language: str | None, level: Level, addressing: Addressing
@@ -452,19 +439,44 @@ class VoiceSession:
     # ------------------------------------------------------------------- TTS
 
     async def speak(self, text: str, language: str | None = None) -> None:
+        """Speak ``text``. It is cut into sentences; the first one starts playing as
+        soon as it is synthesized while the rest are still being generated."""
         if not self.voice:
             return
+        chunks = split_for_speech(text) or [text]
         t0 = time.monotonic()
-        mp3 = await self.tts.synthesize(text, language)
-        if not mp3:
-            log.warning("TTS produced no audio for %r", text[:60])
-            return
-        log.info("TTS ready (%.1fs, %d KB)", time.monotonic() - t0, len(mp3) // 1024)
-        fd, path = tempfile.mkstemp(suffix=".mp3", prefix="theo_")
+        self._interrupted = False
+        jobs = [asyncio.ensure_future(self.tts.synthesize(c, language)) for c in chunks]
+        try:
+            for i, (chunk, job) in enumerate(zip(chunks, jobs)):
+                if self._interrupted:
+                    break
+                try:
+                    audio = await job
+                except Exception:  # noqa: BLE001
+                    log.exception("TTS failed for %r", chunk[:60])
+                    if i == 0:
+                        raise
+                    break
+                if not audio:
+                    log.warning("TTS produced no audio for %r", chunk[:60])
+                    continue
+                if i == 0:
+                    engine = getattr(self.tts, "last_engine", None) or "tts"
+                    log.info("TTS first audio ready (%.1fs, %d KB, %s, %d chunk(s))",
+                             time.monotonic() - t0, len(audio) // 1024, engine, len(chunks))
+                await self._play_audio(audio, len(chunk))
+        finally:
+            for job in jobs:
+                if not job.done():
+                    job.cancel()
+
+    async def _play_audio(self, audio: bytes, text_len: int) -> None:
+        fd, path = tempfile.mkstemp(suffix=sniff_ext(audio), prefix="theo_")
         os.close(fd)
         try:
             with open(path, "wb") as f:
-                f.write(mp3)
+                f.write(audio)
             if self.voice.is_playing():
                 self.voice.stop_playing()
             if self.sink:
@@ -481,7 +493,7 @@ class VoiceSession:
             self._speaking = True
             try:
                 self.voice.play(source, after=_after)
-                timeout = min(300.0, 8.0 + len(text) * 0.08)
+                timeout = min(300.0, 8.0 + text_len * 0.08)
                 try:
                     await asyncio.wait_for(done.wait(), timeout=timeout + 30)
                 except asyncio.TimeoutError:
