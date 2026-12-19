@@ -26,6 +26,7 @@ from theo.config import Config
 from theo.llm.client import NIMClient
 from theo.llm.history import ConversationHistory
 from theo.llm.tools import ToolContext, ToolRegistry
+from theo.voice.dave import install_dave_decrypt
 from theo.voice.receiver import TheoSink
 from theo.voice.stt import MoonshineSTT
 from theo.voice.tts import EdgeTTS
@@ -35,6 +36,9 @@ if TYPE_CHECKING:
     from theo.bot import TheoBot
 
 log = logging.getLogger("theo.voice.session")
+
+CONNECT_ATTEMPTS = 3
+CONNECT_TIMEOUT = 20.0
 
 IDLE = "idle"
 LISTENING = "listening"
@@ -96,23 +100,60 @@ class VoiceSession:
 
     # ------------------------------------------------------------- lifecycle
 
+    async def _connect(self) -> voice_recv.VoiceRecvClient:
+        """Connect with retries. Discord's UDP IP-discovery step occasionally
+        times out on the first try (seen on home ADSL links); a clean retry
+        normally succeeds. Each failed attempt must drop its half-open client or
+        the next connect() raises "Already connected to a voice channel"."""
+        last_exc: BaseException | None = None
+        for attempt in range(1, CONNECT_ATTEMPTS + 1):
+            stale = self.guild.voice_client
+            if stale is not None:
+                try:
+                    await stale.disconnect(force=True)
+                except Exception:  # noqa: BLE001
+                    log.debug("stale voice client cleanup failed", exc_info=True)
+            try:
+                vc = await self.channel.connect(
+                    cls=voice_recv.VoiceRecvClient,
+                    reconnect=True,
+                    self_deaf=False,  # must be undeafened to receive audio
+                    timeout=CONNECT_TIMEOUT,
+                )
+            except (asyncio.TimeoutError, discord.ClientException, OSError) as exc:
+                last_exc = exc
+                log.warning(
+                    "voice connect attempt %d/%d failed: %r", attempt, CONNECT_ATTEMPTS, exc
+                )
+                await asyncio.sleep(1.5 * attempt)
+                continue
+            # connect() only returns once the handshake finished; no extra wait
+            # is needed (VoiceClient.wait_until_connected is a blocking sync call).
+            return vc
+        raise ConnectionError(
+            f"could not establish a voice connection after {CONNECT_ATTEMPTS} attempts "
+            "(outbound UDP to Discord blocked? try another network/VPN)"
+        ) from last_exc
+
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self.voice = await self.channel.connect(
-            cls=voice_recv.VoiceRecvClient, reconnect=True, self_deaf=False
-        )
-        await self.voice.wait_until_connected()
-        self.sink = TheoSink(
-            self.cfg,
-            self.bot.user.id,
-            self._loop,
-            self._on_utterance,
-            self._on_barge_in,
-        )
-        self.voice.listen(self.sink)
-        self._worker_task = asyncio.create_task(
-            self._worker(), name=f"theo-session-{self.guild.id}"
-        )
+        try:
+            self.voice = await self._connect()
+            self.sink = TheoSink(
+                self.cfg,
+                self.bot.user.id,
+                self._loop,
+                self._on_utterance,
+                self._on_barge_in,
+            )
+            self.voice.listen(self.sink)
+            install_dave_decrypt(self.voice)
+            self._worker_task = asyncio.create_task(
+                self._worker(), name=f"theo-session-{self.guild.id}"
+            )
+        except BaseException:
+            await self.stop()  # never leave a half-started voice client behind
+            raise
         self.state = LISTENING
         log.info("session started: guild=%s channel=%s", self.guild, self.channel)
 

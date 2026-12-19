@@ -132,7 +132,11 @@ class TheoBot(commands.Bot):
             session = await self.start_session(guild, channel)
         except Exception as exc:  # noqa: BLE001
             log.exception("failed to start session")
-            await interaction.followup.send(f"Failed to join: `{exc}`")
+            await interaction.followup.send(
+                f"Failed to join: `{exc}`\nCheck the console log; the usual causes are "
+                "blocked UDP, missing ffmpeg/opus, or the bot lacking Connect/Speak "
+                "permission in that channel."
+            )
             return
         await interaction.followup.send(
             f"Joined **{channel}** in *{guild.name}* — say **{self.cfg.wake_words[0]}** "

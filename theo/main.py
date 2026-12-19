@@ -1,7 +1,9 @@
 """Bootstrap: configure logging, load config, run the bot."""
 from __future__ import annotations
 
+import ctypes.util
 import logging
+import shutil
 import sys
 
 import discord
@@ -10,15 +12,39 @@ from theo.bot import TheoBot
 from theo.config import Config
 
 
+def preflight() -> list[str]:
+    """Voice-specific environment problems, with the fix for each."""
+    problems = []
+    if discord.version_info < (2, 7):
+        problems.append(
+            f"discord.py {discord.__version__} is too old: Discord now requires DAVE "
+            "voice encryption. Run: pip install -U 'discord.py[voice]>=2.7'"
+        )
+    try:
+        import davey  # noqa: F401
+    except ImportError:
+        problems.append("`davey` is missing (needed for encrypted voice): pip install davey")
+    if shutil.which("ffmpeg") is None:
+        problems.append(
+            "ffmpeg not found, so Theo cannot speak. Fedora: "
+            "sudo dnf install ffmpeg-free (or ffmpeg via RPM Fusion)"
+        )
+    if not ctypes.util.find_library("opus"):
+        problems.append("libopus not found. Fedora: sudo dnf install opus")
+    return problems
+
+
 def main() -> None:
     cfg = Config.load()
     logging.basicConfig(
         level=getattr(logging, cfg.log_level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
+    # voice-recv logs every gateway payload's unknown keys (e.g. 'seq') at INFO
+    logging.getLogger("discord.ext.voice_recv.gateway").setLevel(logging.WARNING)
     log = logging.getLogger("theo")
 
-    for problem in cfg.validate():
+    for problem in (*cfg.validate(), *preflight()):
         log.error(problem)
     if not cfg.discord_token:
         print("Set DISCORD_TOKEN in your .env first. See .env.example.", file=sys.stderr)
