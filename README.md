@@ -136,3 +136,24 @@ All knobs live in `.env` — see `.env.example` for the annotated list. Highligh
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Changing settings live (slash commands)
+
+Available to members with *Manage Server* (adjust under Server Settings →
+Integrations). Changes apply immediately and are saved to `settings.json`, which
+overrides `.env` until `/settings reset`.
+
+| Command | What it does |
+| --- | --- |
+| `/tts voice` | Pick a voice. Autocomplete searches the live Edge voice list; the voice is test-synthesized (preview attached) before it is saved |
+| `/tts voices [locale] [gender] [search]` | Browse voices, e.g. `locale: si-LK` |
+| `/tts speed` `/tts pitch` `/tts volume` | Fine-tune delivery |
+| `/tts test [text] [voice]` | Hear a sample (sent as an mp3) without saving |
+| `/tts reset` | Back to defaults |
+| `/stt model` | Switch Moonshine tiny / small / medium (bigger = more accurate, slower) |
+| `/wake mode` | `auto` (no wake word 1:1), `always`, `off` |
+| `/llm [model] [temperature]` | Change the NIM model (verified with a test call first) |
+| `/settings [reset]` | Show everything / clear saved overrides |
+
+The voice list is fetched from Microsoft at startup and cached in
+`voices_cache.json`, so nothing about voices is hard-coded.

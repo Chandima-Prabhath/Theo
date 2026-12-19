@@ -25,3 +25,7 @@ theo_*.mp3
 .idea/
 .vscode/
 .DS_Store
+debug_audio/
+settings.json
+voices_cache.json
+selftest.mp3

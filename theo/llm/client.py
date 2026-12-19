@@ -108,7 +108,8 @@ class NIMClient:
             try:
                 headers = {"Accept": "text/event-stream" if stream else "application/json"}
                 r = self._session.post(
-                    self.url, json=payload, headers=headers, stream=stream, timeout=180
+                    self.url, json=payload, headers=headers, stream=stream,
+                    timeout=(5, self.cfg.nim_timeout_s),
                 )
                 if r.status_code == 200:
                     return self._parse_stream(r) if stream else self._parse_json(r)

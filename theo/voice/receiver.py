@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from typing import Any, Callable
 
 import numpy as np
@@ -15,9 +17,9 @@ from discord.ext import voice_recv
 
 from theo.config import Config
 from theo.voice.vad import (
+    Decimator48to16,
     FrameAssembler,
     SpeechTracker,
-    pcm48k_stereo_to_pcm16k_mono,
     pcm16k_to_float32,
 )
 
@@ -46,8 +48,16 @@ class TheoSink(voice_recv.AudioSink):
         self._on_barge_in = on_barge_in  # async (member)
         self._trackers: dict[int, SpeechTracker] = {}
         self._assemblers: dict[int, FrameAssembler] = {}
+        self._decimators: dict[int, Decimator48to16] = {}
         self._members: dict[int, Any] = {}
         self._barge_in_fired = False
+        self._last_packet: dict[int, float] = {}
+        self._lock = threading.Lock()  # reader thread vs. idle-flush thread
+        self._stop = threading.Event()
+        self._flusher = threading.Thread(
+            target=self._flush_loop, name="theo-vad-flush", daemon=True
+        )
+        self._flusher.start()
 
     # ------------------------------------------------------------- AudioSink
 
@@ -56,14 +66,17 @@ class TheoSink(voice_recv.AudioSink):
 
     def write(self, user, data: voice_recv.VoiceData) -> None:
         try:
-            self._write(user, data)
+            with self._lock:
+                self._write(user, data)
         except Exception:  # noqa: BLE001 - never kill the reader thread
             log.exception("sink write failed")
 
     def cleanup(self) -> None:
         log.info("sink cleanup: %d tracked users", len(self._trackers))
+        self._stop.set()
         self._trackers.clear()
         self._assemblers.clear()
+        self._decimators.clear()
         self._members.clear()
 
     # ----------------------------------------------------------------- guts
@@ -72,11 +85,15 @@ class TheoSink(voice_recv.AudioSink):
         if user is None or user.id == self._bot_user_id or getattr(user, "bot", False):
             return
         self._members[user.id] = user
+        self._last_packet[user.id] = time.monotonic()
 
         pcm = data.pcm
         if not pcm:
             return
-        mono16 = pcm48k_stereo_to_pcm16k_mono(bytes(pcm))
+        decimator = self._decimators.get(user.id)
+        if decimator is None:
+            decimator = self._decimators[user.id] = Decimator48to16()
+        mono16 = decimator.push(bytes(pcm))
         if not mono16:
             return
 
@@ -102,7 +119,27 @@ class TheoSink(voice_recv.AudioSink):
                 audio_f32 = pcm16k_to_float32(utterance)
                 self._submit_utterance(user, audio_f32)
 
+    def _flush_loop(self) -> None:
+        """End utterances for users who stopped sending packets."""
+        idle_s = self.cfg.vad_silence_ms / 1000.0
+        while not self._stop.wait(0.1):
+            now = time.monotonic()
+            with self._lock:
+                for uid, tracker in list(self._trackers.items()):
+                    if not tracker.in_speech:
+                        continue
+                    if now - self._last_packet.get(uid, now) < idle_s:
+                        continue
+                    utterance = tracker.flush()
+                    self._assemblers.pop(uid, None)
+                    self._decimators.pop(uid, None)
+                    if utterance:
+                        self._submit_utterance(
+                            self._members.get(uid), pcm16k_to_float32(utterance)
+                        )
+
     def _submit_utterance(self, user, audio_f32: np.ndarray) -> None:
+        log.info("utterance from %s: %.1fs", user, audio_f32.size / 16000.0)
         member = self._members.get(user.id, user)
         future = asyncio.run_coroutine_threadsafe(
             self._on_utterance(member, audio_f32), self._loop
