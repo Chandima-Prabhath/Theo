@@ -1,7 +1,9 @@
 # Theo Roadmap
 
-Milestone-ordered plan. Each item is written so it can be pasted as a GitHub
-issue (see `scripts/make_github_issues.sh` for one-shot creation via `gh`).
+Milestone-ordered plan. Tracked as GitHub issues on this repo (#1-#8, created
+2026-12-19: one per milestone, plus multilingual STT and a voice-recv
+watchdog). `scripts/make_github_issues.sh` is kept to bootstrap a fresh fork
+and refuses to run when open issues already exist.
 
 ## M1 — First successful voice loop 🎙️
 

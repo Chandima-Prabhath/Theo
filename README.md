@@ -23,8 +23,9 @@ on ~1-2 GB RAM and 2+ CPU cores.
 > STT (install, model download, transcription timing/accuracy, keyterm biasing)
 > were integration-tested live from the dev sandbox, and all modules import-check
 > cleanly. The Discord glue needs a bot token and a first run against a real
-> voice channel. See [docs/ROADMAP.md](docs/ROADMAP.md) for the milestone order
-> (also mirrored as GitHub issues via `scripts/make_github_issues.sh`).
+> voice channel. See [docs/ROADMAP.md](docs/ROADMAP.md) for the milestone order,
+> tracked as GitHub issues #1-#8 on this repo (one per milestone, plus
+> multilingual STT and a voice-recv watchdog).
 
 ## How it listens ("wake word + window")
 
@@ -98,7 +99,7 @@ Mention `@Theo` in any text channel (or DM) for the same brain in text.
     verify_theo_moonshine.py  end-to-end integration check (run after install)
     moonshine_smoke.py        STT accuracy/latency probe on synthetic speech
     test_nim.py               live NIM endpoint probe (streaming + tool calls)
-    make_github_issues.sh     create the roadmap issues on GitHub (needs gh)
+    make_github_issues.sh     bootstrap the roadmap issues on a fresh fork (needs gh)
 ```
 
 ## Tuning

@@ -5,11 +5,24 @@
 #   gh auth login
 #   bash scripts/make_github_issues.sh
 #
+# NOTE: the roadmap issues on Chandima-Prabhath/Theo were already created on
+# 2026-12-19 (issues #1-#8). Re-running this script here would duplicate M1-M6;
+# the guard below refuses to run when open issues exist. It is kept for
+# bootstrapping a fresh fork (override with FORCE_BOOTSTRAP=1).
+#
 # Issue bodies mirror docs/ROADMAP.md (kept in sync by hand).
 
 set -euo pipefail
 
 REPO="Chandima-Prabhath/Theo"
+
+# --- guard: refuse to duplicate an existing roadmap ---------------------
+OPEN_ISSUES="$(gh issue list -R "$REPO" --state open --limit 1 --json number --jq 'length')"
+if [ "$OPEN_ISSUES" != "0" ] && [ "${FORCE_BOOTSTRAP:-0}" != "1" ]; then
+  echo "Refusing: $REPO already has open issues (roadmap bootstrapped 2026-12-19)." >&2
+  echo "Set FORCE_BOOTSTRAP=1 to create the 6 milestone issues anyway." >&2
+  exit 1
+fi
 
 # --- labels (safe to re-run; failures ignored if they already exist) ----
 gh label create -R "$REPO" milestone --description "Milestone on the docs/ROADMAP.md plan" --color 0E8A16 2>/dev/null || true
