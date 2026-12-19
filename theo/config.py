@@ -39,7 +39,7 @@ def _csv(key: str, default: str) -> tuple[str, ...]:
     return tuple(w.strip() for w in os.environ.get(key, default).split(",") if w.strip())
 
 
-@dataclass(frozen=True)
+@dataclass
 class Config:
     """Every runtime knob for Theo; see .env.example for documentation."""
 
@@ -88,6 +88,18 @@ class Config:
     # write what the recognizer actually hears to ./debug_audio/*.wav
     debug_save_audio: bool = False
 
+    # TTS tuning (edge-tts syntax: rate "+10%", pitch "-5Hz", volume "+0%")
+    tts_voice_override: str = ""  # set by /tts voice; beats the per-language defaults
+    tts_rate: str = "+0%"
+    tts_pitch: str = "+0Hz"
+    tts_volume: str = "+0%"
+
+    # resilience
+    nim_timeout_s: float = 30.0
+    filler_after_s: float = 5.0  # say "One moment" if the LLM takes longer (0 = off)
+    turn_timeout_s: float = 90.0  # hard cap for one whole turn
+    stale_utterance_s: float = 30.0  # drop queued speech older than this
+
     @classmethod
     def load(cls) -> "Config":
         load_dotenv()
@@ -121,6 +133,13 @@ class Config:
             log_level=os.environ.get("LOG_LEVEL", "INFO"),
             wake_mode=os.environ.get("WAKE_MODE", "auto").strip().lower(),
             debug_save_audio=_bool("DEBUG_SAVE_AUDIO", False),
+            tts_rate=os.environ.get("EDGE_TTS_RATE", "+0%"),
+            tts_pitch=os.environ.get("EDGE_TTS_PITCH", "+0Hz"),
+            tts_volume=os.environ.get("EDGE_TTS_VOLUME", "+0%"),
+            nim_timeout_s=_float("NIM_TIMEOUT_S", 30.0),
+            filler_after_s=_float("FILLER_AFTER_S", 5.0),
+            turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),
+            stale_utterance_s=_float("STALE_UTTERANCE_S", 30.0),
         )
 
     def validate(self) -> list[str]:

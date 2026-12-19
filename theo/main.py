@@ -5,11 +5,31 @@ import ctypes.util
 import logging
 import shutil
 import sys
+import time
 
 import discord
 
 from theo.bot import TheoBot
 from theo.config import Config
+
+
+class _Throttle(logging.Filter):
+    """Let one record through per interval, counting the rest."""
+
+    def __init__(self, every: float = 30.0) -> None:
+        super().__init__()
+        self.every, self._last, self._dropped = every, 0.0, 0
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        now = time.monotonic()
+        if now - self._last >= self.every:
+            if self._dropped:
+                record.msg = f"{record.msg} (+{self._dropped} similar suppressed)"
+                self._dropped = 0
+            self._last = now
+            return True
+        self._dropped += 1
+        return False
 
 
 def preflight() -> list[str]:
@@ -53,7 +73,9 @@ def main() -> None:
     )
     # voice-recv logs every gateway payload's unknown keys (e.g. 'seq') at INFO
     logging.getLogger("discord.ext.voice_recv.gateway").setLevel(logging.WARNING)
-    logging.getLogger("discord.ext.voice_recv.reader").setLevel(logging.WARNING)  # rtcp spam
+    reader_log = logging.getLogger("discord.ext.voice_recv.reader")
+    reader_log.setLevel(logging.WARNING)  # rtcp spam
+    reader_log.addFilter(_Throttle())  # repeated transport CryptoErrors
     log = logging.getLogger("theo")
 
     for problem in (*cfg.validate(), *preflight()):

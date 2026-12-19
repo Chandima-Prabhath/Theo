@@ -106,6 +106,25 @@ class MoonshineSTT:
                 self._transcriber = tr
         return self._transcriber
 
+    def switch_model(self, name: str) -> None:
+        """Load another Moonshine architecture at runtime (blocking; run in a
+        thread). On failure the previous model is restored and the error raised."""
+        if name not in VALID_ARCHS:
+            raise ValueError(f"unknown model '{name}'; choose one of: {', '.join(VALID_ARCHS)}")
+        previous = self.cfg.stt_model
+        self.close()
+        self.cfg.stt_model = name
+        try:
+            self._ensure()
+        except Exception:
+            self.cfg.stt_model = previous
+            self.close()
+            try:
+                self._ensure()
+            except Exception:  # noqa: BLE001
+                log.exception("could not restore previous STT model '%s'", previous)
+            raise
+
     def warmup(self) -> None:
         """Preload (and if needed download) the model at startup."""
         self._ensure()

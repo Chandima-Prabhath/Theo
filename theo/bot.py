@@ -20,13 +20,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from theo.commands import register_commands, settings_text
 from theo.config import Config
+from theo.settings import SettingsStore
 from theo.llm.client import NIMClient
 from theo.llm.history import ConversationHistory
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
 from theo.voice.tts import EdgeTTS
+from theo.voice.voices import VoiceCatalog
 
 log = logging.getLogger("theo.bot")
 
@@ -41,9 +44,12 @@ class TheoBot(commands.Bot):
         intents.members = True  # enable "Server Members Intent" in the dev portal
         super().__init__(command_prefix=commands.when_mentioned, intents=intents)
         self.cfg = cfg
+        self.settings = SettingsStore(cfg)
+        self.settings.load()  # saved /commands changes override .env
         self.nim = NIMClient(cfg)
         self.stt = MoonshineSTT(cfg)
-        self.tts = EdgeTTS(cfg)
+        self.voices = VoiceCatalog()
+        self.tts = EdgeTTS(cfg, self.voices)
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict[int, ConversationHistory] = {}
@@ -79,8 +85,17 @@ class TheoBot(commands.Bot):
         async def reset_cmd(interaction: discord.Interaction) -> None:
             await bot._cmd_reset(interaction)
 
+        register_commands(self)
         await self.tree.sync()
         asyncio.create_task(self._warmup(), name="theo-warmup")
+        asyncio.create_task(self._refresh_voices(), name="theo-voices")
+
+    async def _refresh_voices(self) -> None:
+        if await self.voices.refresh():
+            self.tts.apply_catalog()
+            override = self.cfg.tts_voice_override
+            if override and self.voices.get(override) is None:
+                log.warning("saved voice %s is not in the Edge voice list any more", override)
 
     async def _warmup(self) -> None:
         try:
@@ -157,14 +172,9 @@ class TheoBot(commands.Bot):
     async def _cmd_status(self, interaction: discord.Interaction) -> None:
         session = self.sessions.get(interaction.guild_id)
         lines = [
-            f"**model** `{self.cfg.nim_model}` @ `{self.cfg.nim_base_url}`",
-            f"**stt** `moonshine-voice {self.cfg.stt_model} "
-            f"({self.cfg.stt_language}, CPU)`",
-            f"**tts** `edge-tts {self.cfg.tts_default_voice}`",
+            settings_text(self),
             f"**tools** {', '.join(self.registry.names())}",
-            f"**wake** {', '.join(self.cfg.wake_words)} "
-            f"-> {self.cfg.unlock_seconds}s window | barge-in "
-            f"{'on' if self.cfg.barge_in_enabled else 'off'}",
+            f"**barge-in** {'on' if self.cfg.barge_in_enabled else 'off'}",
         ]
         if session:
             st = session.status()

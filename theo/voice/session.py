@@ -45,6 +45,9 @@ LISTENING = "listening"
 THINKING = "thinking"
 SPEAKING = "speaking"
 
+# spoken when the model is slow, so the call never goes silent
+FILLERS = {"en": "One moment."}
+
 # tiny attention-acks for a bare wake word, localized for common languages
 ACKS = {
     "en": "Yes?",
@@ -93,6 +96,7 @@ class VoiceSession:
 
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._worker_task: asyncio.Task | None = None
+        self._watchdog_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_playback_end = 0.0
         self._speaking = False
@@ -139,18 +143,12 @@ class VoiceSession:
         self._loop = asyncio.get_running_loop()
         try:
             self.voice = await self._connect()
-            self.sink = TheoSink(
-                self.cfg,
-                self.bot.user.id,
-                self._loop,
-                self._on_utterance,
-                self._on_barge_in,
-            )
-            harden_decoder()
-            self.voice.listen(self.sink)
-            install_dave_decrypt(self.voice)
+            self._attach_sink()
             self._worker_task = asyncio.create_task(
                 self._worker(), name=f"theo-session-{self.guild.id}"
+            )
+            self._watchdog_task = asyncio.create_task(
+                self._watchdog(), name=f"theo-watchdog-{self.guild.id}"
             )
         except BaseException:
             await self.stop()  # never leave a half-started voice client behind
@@ -158,7 +156,36 @@ class VoiceSession:
         self.state = LISTENING
         log.info("session started: guild=%s channel=%s", self.guild, self.channel)
 
+    def _attach_sink(self) -> None:
+        self.sink = TheoSink(
+            self.cfg,
+            self.bot.user.id,
+            self._loop,
+            self._on_utterance,
+            self._on_barge_in,
+        )
+        harden_decoder()
+        self.voice.listen(self.sink)
+        install_dave_decrypt(self.voice)
+
+    async def _watchdog(self) -> None:
+        """Restart the receiver if it dies (e.g. after a voice reconnect or a
+        fatal error in the packet router) instead of silently going deaf."""
+        while True:
+            await asyncio.sleep(3)
+            voice = self.voice
+            if voice is None or not voice.is_connected() or voice.is_listening():
+                continue
+            log.warning("voice receiver stopped; restarting it")
+            try:
+                self._attach_sink()
+            except Exception:  # noqa: BLE001
+                log.exception("could not restart the voice receiver")
+
     async def stop(self) -> None:
+        if self._watchdog_task:
+            self._watchdog_task.cancel()
+            self._watchdog_task = None
         if self._worker_task:
             self._worker_task.cancel()
             try:
@@ -188,7 +215,7 @@ class VoiceSession:
 
     async def _on_utterance(self, member, audio_f32) -> None:
         try:
-            self._queue.put_nowait((member, audio_f32))
+            self._queue.put_nowait((member, audio_f32, time.monotonic()))
         except asyncio.QueueFull:
             log.warning("utterance queue full; dropping audio from %s", member)
 
@@ -205,9 +232,19 @@ class VoiceSession:
 
     async def _worker(self) -> None:
         while True:
-            member, audio = await self._queue.get()
+            member, audio, queued_at = await self._queue.get()
             try:
-                await self._handle_utterance(member, audio)
+                if time.monotonic() - queued_at > self.cfg.stale_utterance_s:
+                    log.info("dropping stale utterance from %s", member)
+                    continue
+                await asyncio.wait_for(
+                    self._handle_utterance(member, audio), timeout=self.cfg.turn_timeout_s
+                )
+            except asyncio.TimeoutError:
+                log.error("turn exceeded %.0fs; abandoning it", self.cfg.turn_timeout_s)
+                self.state = LISTENING
+                if self.voice and self.voice.is_playing():
+                    self.voice.stop_playing()
             except Exception:  # noqa: BLE001
                 log.exception("utterance handling failed")
             finally:
@@ -242,11 +279,23 @@ class VoiceSession:
 
         self.state = THINKING
         t0 = time.monotonic()
+        turn = asyncio.ensure_future(self._run_turn(member, prompt, language))
         try:
-            reply = await self._run_turn(member, prompt, language)
+            filler = FILLERS.get(language or "en")
+            if filler and self.cfg.filler_after_s > 0:
+                done, _ = await asyncio.wait({turn}, timeout=self.cfg.filler_after_s)
+                if not done:
+                    try:
+                        await self.speak(filler, language)
+                    except Exception:  # noqa: BLE001
+                        log.exception("could not speak the filler")
+            reply = await turn
         except Exception:  # noqa: BLE001
             log.exception("turn failed")
             reply = "Sorry, my brain glitched on that one. Say that again?"
+        finally:
+            if not turn.done():
+                turn.cancel()
         if not reply:
             reply = "Mm, I did not have anything to add there."
         log.info("LLM reply (%.1fs): %r", time.monotonic() - t0, reply)
@@ -344,7 +393,7 @@ class VoiceSession:
                 self.voice.stop_playing()
             if self.sink:
                 self.sink.reset_barge_in()
-            source = discord.FFmpegPCMAudio(path)
+            source = discord.FFmpegPCMAudio(path, options="-loglevel error")
             done = asyncio.Event()
 
             def _after(error):

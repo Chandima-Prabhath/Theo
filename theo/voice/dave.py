@@ -43,6 +43,10 @@ def make_dave_decrypt(inner, vc, media_audio):
             stats["ok"] += 1
             return out
         except Exception as exc:  # noqa: BLE001
+            if not data.endswith(DAVE_MAGIC):
+                # plain Opus: sender not E2EE yet / transition window. Normal.
+                log.debug("passing plain frame through (%s)", exc)
+                return data
             stats["fail"] += 1
             now = time.monotonic()
             if now - stats["last_log"] > 5:  # rate-limit: ~50 frames/s per speaker
@@ -60,10 +64,6 @@ def make_dave_decrypt(inner, vc, media_audio):
                     "DAVE decrypt failed for user %s (ok=%d fail=%d): %s | %s",
                     user_id, stats["ok"], stats["fail"], exc, info,
                 )
-            # No DAVE trailer => the frame is plain Opus (sender not yet E2EE, or a
-            # transition window): "UnencryptedWhenPassthroughDisabled". Pass it on.
-            if not data.endswith(DAVE_MAGIC):
-                return data
             # Genuine DAVE frame we cannot decrypt (e.g. keys not installed yet):
             # never feed ciphertext to the Opus decoder.
             return OPUS_SILENCE
