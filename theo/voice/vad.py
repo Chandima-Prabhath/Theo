@@ -124,6 +124,25 @@ class SpeechTracker:
             return None, is_speech
         return None, is_speech
 
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    def flush(self) -> bytes | None:
+        """End the current utterance now (the sender stopped transmitting).
+
+        Discord clients send no packets while silent, so the trailing silence
+        that normally ends an utterance never arrives; the sink calls this
+        from a timer instead.
+        """
+        if not self._in_speech:
+            return None
+        utterance = bytes(self._speech)
+        had_speech = self._speech_ms >= self._min_speech
+        self._reset()
+        self._consecutive_speech_ms = 0
+        return utterance if had_speech else None
+
     def _reset(self) -> None:
         self._speech = bytearray()
         self._speech_ms = 0

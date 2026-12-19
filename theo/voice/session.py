@@ -223,6 +223,7 @@ class VoiceSession:
 
         text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
         if not text:
+            log.info("STT returned nothing for %.1fs of audio from %s", duration, member)
             return
         log.info("STT %s (lang=%s, %.1fs): %r", member.display_name, language, duration, text)
 
