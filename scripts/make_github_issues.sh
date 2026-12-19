@@ -97,8 +97,8 @@ Decide, with measurements, whether openWakeWord adds value as a pre-filter.
 
 ## Checklist
 - [ ] Train/evaluate an openWakeWord model for "Theo" as a cheap pre-filter before moonshine transcription
-- [ ] Compare CPU cost: VAD-only vs OOW pre-filter at low volume
-- [ ] Decide: keep text keyterm bias only, or add OOW confidence gating
+- [ ] Compare CPU cost: VAD-only vs OWW pre-filter at low volume
+- [ ] Decide: keep text keyterm bias only, or add OWW confidence gating
 
 ## Exit criteria
 Documented decision with measurements.
