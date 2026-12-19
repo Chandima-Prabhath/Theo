@@ -6,7 +6,7 @@ so no secret is ever committed to the repository.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -94,6 +94,16 @@ class Config:
     tts_pitch: str = "+0Hz"
     tts_volume: str = "+0%"
 
+    # access control (see theo/access.py). owner_ids comes from THEO_OWNER_IDS;
+    # access_config is edited with /access and saved in settings.json
+    owner_ids: tuple[int, ...] = ()
+    access_config: dict = field(default_factory=dict)
+
+    # who-is-talking-to-whom (see theo/voice/awareness.py)
+    follow_up_s: float = 15.0  # a reply within this long after Theo spoke to you is a follow-up
+    room_context_s: float = 90.0  # how far back "recent room chatter" reaches
+    sync_guild_ids: tuple[int, ...] = ()  # sync slash commands to these guilds at once
+
     # resilience
     nim_timeout_s: float = 30.0
     filler_after_s: float = 5.0  # say "One moment" if the LLM takes longer (0 = off)
@@ -136,6 +146,10 @@ class Config:
             tts_rate=os.environ.get("EDGE_TTS_RATE", "+0%"),
             tts_pitch=os.environ.get("EDGE_TTS_PITCH", "+0Hz"),
             tts_volume=os.environ.get("EDGE_TTS_VOLUME", "+0%"),
+            owner_ids=tuple(int(x) for x in _csv("THEO_OWNER_IDS", "") if x.isdigit()),
+            follow_up_s=_float("FOLLOW_UP_S", 15.0),
+            room_context_s=_float("ROOM_CONTEXT_S", 90.0),
+            sync_guild_ids=tuple(int(x) for x in _csv("THEO_GUILD_IDS", "") if x.isdigit()),
             nim_timeout_s=_float("NIM_TIMEOUT_S", 30.0),
             filler_after_s=_float("FILLER_AFTER_S", 5.0),
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),

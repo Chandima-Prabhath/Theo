@@ -11,9 +11,15 @@ import random
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import discord
+
+from theo.access import Level
+
+if TYPE_CHECKING:
+    from theo.bot import TheoBot
+    from theo.voice.session import VoiceSession
 
 log = logging.getLogger("theo.tools")
 
@@ -30,26 +36,41 @@ class ToolContext:
     speaker: discord.abc.User | None = None
     bot_user: discord.ClientUser | None = None
     text_channel: discord.abc.Messageable | None = None
+    # added for permissioned tools
+    bot: "TheoBot | None" = None
+    session: "VoiceSession | None" = None
+    level: Level = Level.GUEST  # access level of whoever is speaking
 
 
 class ToolRegistry:
     """Registry mapping tool names -> (schema, async function)."""
 
     def __init__(self) -> None:
-        self._tools: dict[str, tuple[dict, ToolFunc]] = {}
+        self._tools: dict[str, tuple[dict, ToolFunc, Level]] = {}
 
-    def register(self, schema: dict) -> Callable[[ToolFunc], ToolFunc]:
+    def register(
+        self, schema: dict, min_level: Level = Level.GUEST
+    ) -> Callable[[ToolFunc], ToolFunc]:
+        """Register a tool. ``min_level`` is the lowest access level allowed to run it;
+        the model is told about the requirement so it can explain a refusal."""
         name = schema["function"]["name"]
+        if min_level > Level.GUEST:
+            fn_schema = schema["function"]
+            fn_schema["description"] += f" Requires access level '{min_level.label}' or higher."
 
         def decorator(fn: ToolFunc) -> ToolFunc:
-            self._tools[name] = (schema, fn)
-            log.debug("registered tool %s", name)
+            self._tools[name] = (schema, fn, min_level)
+            log.debug("registered tool %s (%s)", name, min_level.label)
             return fn
 
         return decorator
 
     def schemas(self) -> list[dict]:
-        return [schema for schema, _ in self._tools.values()]
+        return [schema for schema, _, _ in self._tools.values()]
+
+    def min_level(self, name: str) -> Level | None:
+        entry = self._tools.get(name)
+        return entry[2] if entry else None
 
     def names(self) -> list[str]:
         return list(self._tools)
@@ -58,7 +79,15 @@ class ToolRegistry:
         """Runs a tool and always returns a string for the model (never raises)."""
         if name not in self._tools:
             return f"ERROR: unknown tool '{name}'"
-        _, fn = self._tools[name]
+        _, fn, needed = self._tools[name]
+        if ctx.level < needed:
+            who = getattr(ctx.speaker, "display_name", "this person")
+            log.info("tool %s denied for %s (%s < %s)", name, who, ctx.level.label, needed.label)
+            return (
+                f"PERMISSION DENIED: '{name}' needs access level '{needed.label}' but {who} "
+                f"is '{ctx.level.label}'. Tell them politely; a server admin can grant a role "
+                "access with /access."
+            )
         try:
             result = await fn(ctx, arguments or {})
             log.info("tool %s(%s) -> %s", name, arguments, (result or "")[:150])
@@ -160,5 +189,248 @@ def build_default_registry() -> ToolRegistry:
         sides = max(2, min(sides, 1000))
         rolls = [random.randint(1, sides) for _ in range(count)]
         return f"Rolled {count}d{sides}: {rolls} = {sum(rolls)}."
+
+    # ------------------------------------------------------------------
+    # permissioned tools: these change how Theo behaves
+    # ------------------------------------------------------------------
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "who_am_i",
+                "description": (
+                    "Tell who is speaking right now: their name, Discord roles and what "
+                    "they are allowed to make Theo do."
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        }
+    )
+    async def who_am_i(ctx: ToolContext, args: dict) -> str:
+        who = ctx.speaker
+        if who is None:
+            return "Unknown speaker."
+        roles = [r.name for r in getattr(who, "roles", []) if r.name != "@everyone"]
+        return (
+            f"{who.display_name} (username {who.name}) has access level '{ctx.level.label}'. "
+            f"Discord roles: {', '.join(roles) or 'none'}."
+        )
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "list_voices",
+                "description": (
+                    "Search the speech voices Theo can use. Filter by gender (Female/Male), "
+                    "language (English, Sinhala, Tamil, German...) and country "
+                    "(United States, Sri Lanka, India...). Returns a few matches and the total."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "gender": {"type": "string", "description": "Female or Male"},
+                        "language": {"type": "string", "description": "e.g. English, Tamil, de"},
+                        "country": {"type": "string", "description": "e.g. Sri Lanka, Australia"},
+                    },
+                    "required": [],
+                },
+            },
+        }
+    )
+    async def list_voices(ctx: ToolContext, args: dict) -> str:
+        catalog = ctx.bot.voices if ctx.bot else None
+        if catalog is None or not len(catalog):
+            return "The voice list is not available right now."
+        found = catalog.search(
+            gender=str(args.get("gender") or ""),
+            language=str(args.get("language") or ""),
+            country=str(args.get("country") or ""),
+            limit=500,
+        )
+        if not found:
+            return (
+                "No voice matches that. Languages: "
+                + ", ".join(catalog.languages()[:40])
+                + ". Try fewer filters."
+            )
+        shown = ", ".join(f"{v['name']} ({v['gender'].lower()}, {v['country']})" for v in found[:6])
+        return f"{len(found)} matching voices. First ones: {shown}."
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "change_voice",
+                "description": (
+                    "Change Theo's speaking voice. Give an exact voice name, OR describe it "
+                    "with gender / language / country (e.g. a male Australian English voice). "
+                    "The new voice is used from the very next sentence, including your reply."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "voice": {"type": "string", "description": "Exact name, e.g. en-GB-RyanNeural"},
+                        "gender": {"type": "string", "description": "Female or Male"},
+                        "language": {"type": "string", "description": "e.g. English, Sinhala"},
+                        "country": {"type": "string", "description": "e.g. United Kingdom"},
+                        "pick": {
+                            "type": "integer",
+                            "description": "Which match to take when several fit (1 = first, 2 = next...)",
+                        },
+                    },
+                    "required": [],
+                },
+            },
+        },
+        min_level=Level.TRUSTED,
+    )
+    async def change_voice(ctx: ToolContext, args: dict) -> str:
+        bot = ctx.bot
+        if bot is None or not len(bot.voices):
+            return "The voice list is not available right now."
+        name = str(args.get("voice") or "").strip()
+        if name:
+            chosen = bot.voices.get(name)
+            if chosen is None:
+                close = bot.voices.search(name, limit=5)
+                hint = ", ".join(v["name"] for v in close)
+                return f"No voice called '{name}'." + (f" Did you mean: {hint}?" if hint else "")
+            matches = [chosen]
+        else:
+            matches = bot.voices.search(
+                gender=str(args.get("gender") or ""),
+                language=str(args.get("language") or ""),
+                country=str(args.get("country") or ""),
+                limit=500,
+            )
+            if not (args.get("gender") or args.get("language") or args.get("country")):
+                return "Tell me a voice name, or at least a gender, language or country."
+            if not matches:
+                return "No voice matches that description."
+        try:
+            pick = max(1, int(args.get("pick") or 1))
+        except (TypeError, ValueError):
+            pick = 1
+        chosen = matches[min(pick, len(matches)) - 1]
+        bot.settings.set(tts_voice_override=chosen["name"])
+        extra = f" ({len(matches) - 1} other matches; ask for the next one if you want)." if len(matches) > 1 else "."
+        return (
+            f"Voice changed to {chosen['name']} ({chosen['gender'].lower()}, "
+            f"{chosen['language']}, {chosen['country']}){extra}"
+        )
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "set_voice_style",
+                "description": (
+                    "Adjust how Theo's voice sounds: speed, pitch and volume. Any may be omitted. "
+                    "Set reset=true to restore the defaults."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "speed_percent": {"type": "integer", "description": "-50 (slower) to 100 (faster)"},
+                        "pitch_hz": {"type": "integer", "description": "-50 (deeper) to 50 (higher)"},
+                        "volume_percent": {"type": "integer", "description": "-50 to 50"},
+                        "reset": {"type": "boolean"},
+                    },
+                    "required": [],
+                },
+            },
+        },
+        min_level=Level.TRUSTED,
+    )
+    async def set_voice_style(ctx: ToolContext, args: dict) -> str:
+        bot = ctx.bot
+        if bot is None:
+            return "Settings are not available."
+        if args.get("reset"):
+            bot.settings.reset("tts_rate", "tts_pitch", "tts_volume")
+            return "Speed, pitch and volume are back to normal."
+        changes: dict[str, str] = {}
+
+        def clamp(key: str, lo: int, hi: int) -> int | None:
+            if args.get(key) is None:
+                return None
+            try:
+                return max(lo, min(hi, int(args[key])))
+            except (TypeError, ValueError):
+                return None
+
+        if (v := clamp("speed_percent", -50, 100)) is not None:
+            changes["tts_rate"] = f"{v:+d}%"
+        if (v := clamp("pitch_hz", -50, 50)) is not None:
+            changes["tts_pitch"] = f"{v:+d}Hz"
+        if (v := clamp("volume_percent", -50, 50)) is not None:
+            changes["tts_volume"] = f"{v:+d}%"
+        if not changes:
+            return "Nothing to change: give speed_percent, pitch_hz, volume_percent or reset."
+        bot.settings.set(**changes)
+        return "Voice style updated: " + ", ".join(f"{k[4:]} {v}" for k, v in changes.items()) + "."
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "leave_voice_channel",
+                "description": (
+                    "Disconnect Theo from the voice channel. Theo says a short goodbye first, "
+                    "so write that goodbye as your reply."
+                ),
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        min_level=Level.TRUSTED,
+    )
+    async def leave_voice_channel(ctx: ToolContext, args: dict) -> str:
+        if ctx.session is None:
+            return "Theo is not in a voice channel."
+        ctx.session.request_leave()
+        return "OK. Theo disconnects right after your reply, so just say a brief goodbye."
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "reset_conversation",
+                "description": "Forget the conversation so far and start fresh.",
+                "parameters": {"type": "object", "properties": {}, "required": []},
+            },
+        },
+        min_level=Level.TRUSTED,
+    )
+    async def reset_conversation(ctx: ToolContext, args: dict) -> str:
+        if ctx.session is not None:
+            ctx.session.request_reset()
+        return "OK. Memory will be cleared once you have replied."
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "set_wake_mode",
+                "description": (
+                    "Choose when Theo needs to hear his name: 'auto' (only when 2+ people are "
+                    "in the channel), 'always', or 'off' (answer everything)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {"mode": {"type": "string", "enum": ["auto", "always", "off"]}},
+                    "required": ["mode"],
+                },
+            },
+        },
+        min_level=Level.ADMIN,
+    )
+    async def set_wake_mode(ctx: ToolContext, args: dict) -> str:
+        mode = str(args.get("mode", "")).lower()
+        if mode not in {"auto", "always", "off"} or ctx.bot is None:
+            return "Mode must be auto, always or off."
+        ctx.bot.settings.set(wake_mode=mode)
+        return f"Wake mode is now {mode}."
 
     return registry

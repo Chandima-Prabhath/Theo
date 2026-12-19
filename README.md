@@ -80,10 +80,14 @@ Mention `@Theo` in any text channel (or DM) for the same brain in text.
     main.py            entry point (python -m theo)
     config.py          env-driven configuration
     bot.py             slash commands, text fallback, session management
+    commands.py        /tts /stt /wake /llm /settings /access
+    access.py          Discord role -> access level, @require(Level.X) for commands
+    settings.py        settings.json overrides saved by the commands
     llm/
       client.py        NIM streaming client + tool-call parsing (validated live)
-      tools.py         tool registry: list_voice_members, channel info, time, dice
-      history.py       rolling OpenAI-format conversation memory
+      tools.py         permissioned tool registry (voice, leave, reset, time, dice...)
+      loop.py          the LLM <-> tools loop shared by voice and text
+      history.py       rolling OpenAI-format conversation memory (+ rollback)
     voice/
       session.py       per-guild orchestrator: STT -> wake -> LLM(+tools) -> TTS
       receiver.py      discord-ext-voice-recv sink (per-user VAD + barge-in)
@@ -91,10 +95,13 @@ Mention `@Theo` in any text channel (or DM) for the same brain in text.
       stt.py           moonshine-voice wrapper (CPU, keyterm-biased)
       tts.py           edge-tts wrapper with per-language voices
       wakeword.py      fuzzy wake word + per-user unlock windows
+      awareness.py     who is talking to whom + rolling room log
+      voices.py        live Edge voice catalog by gender / language / country
   docs/
     ARCHITECTURE.md    pipeline, threading model, state machines, tuning
     RESEARCH.md       SDK/engine comparisons + live validation evidence
-    ROADMAP.md         milestone plan M1-M6
+    ROADMAP.md         milestone plan M1-M7
+  tests/               pytest suite (python -m pytest)
   scripts/
     verify_theo_moonshine.py  end-to-end integration check (run after install)
     moonshine_smoke.py        STT accuracy/latency probe on synthetic speech
@@ -130,8 +137,8 @@ All knobs live in `.env` — see `.env.example` for the annotated list. Highligh
   TTS can still speak Sinhala/Tamil.
 - edge-tts is a free community service with no SLA — for production, look at
   self-hosted Piper (roadmap).
-- The first global slash-command sync can take a few minutes to appear in the
-  Discord client.
+- The first global slash-command sync can take a while to appear in the
+  Discord client; set `THEO_GUILD_IDS` for instant registration.
 
 ## License
 
@@ -139,21 +146,89 @@ MIT — see [LICENSE](LICENSE).
 
 ## Changing settings live (slash commands)
 
-Available to members with *Manage Server* (adjust under Server Settings →
-Integrations). Changes apply immediately and are saved to `settings.json`, which
-overrides `.env` until `/settings reset`.
+Changes apply immediately and are saved to `settings.json`, which overrides
+`.env` until `/settings reset`. Who may run what is decided by Theo's own
+[access levels](#who-can-do-what-roles-and-access-levels), not by Discord's
+per-command permissions, so a "DJ" role can change the voice without being an
+admin.
 
-| Command | What it does |
-| --- | --- |
-| `/tts voice` | Pick a voice. Autocomplete searches the live Edge voice list; the voice is test-synthesized (preview attached) before it is saved |
-| `/tts voices [locale] [gender] [search]` | Browse voices, e.g. `locale: si-LK` |
-| `/tts speed` `/tts pitch` `/tts volume` | Fine-tune delivery |
-| `/tts test [text] [voice]` | Hear a sample (sent as an mp3) without saving |
-| `/tts reset` | Back to defaults |
-| `/stt model` | Switch Moonshine tiny / small / medium (bigger = more accurate, slower) |
-| `/wake mode` | `auto` (no wake word 1:1), `always`, `off` |
-| `/llm [model] [temperature]` | Change the NIM model (verified with a test call first) |
-| `/settings [reset]` | Show everything / clear saved overrides |
+| Command | Level | What it does |
+| --- | --- | --- |
+| `/tts browse [gender] [language] [country]` | trusted | Browse voices by category; pick from a menu, **Preview**, then **Use this voice**. Language and country suggestions cascade (pick *Sri Lanka* and only its languages are offered) |
+| `/tts voice` | trusted | Pick a voice by name. Autocomplete respects the optional gender / language / country filters; the voice is test-synthesized before it is saved |
+| `/tts voices [gender] [language] [country] [locale] [search]` | member | List voices |
+| `/tts speed` `/tts pitch` `/tts volume` `/tts test` `/tts reset` | trusted | Fine-tune and audition |
+| `/join` `/status` | member | |
+| `/leave` `/say` `/reset` | trusted | |
+| `/stt model` | admin | Switch Moonshine tiny / small / medium |
+| `/wake mode` | admin | `auto` (no wake word 1:1), `always`, `off` |
+| `/llm [model] [temperature]` | admin | Change the NIM model (verified with a test call first) |
+| `/settings [reset]` | admin | Show everything / clear saved overrides (access roles are kept) |
+| `/access role` `clear` `default` `list` `whoami` | admin / member | Map Discord roles to levels |
 
 The voice list is fetched from Microsoft at startup and cached in
-`voices_cache.json`, so nothing about voices is hard-coded.
+`voices_cache.json`, so nothing about voices is hard-coded. Language and country
+are read from each voice's Edge description (e.g. *Sinhala (Sri Lanka)*).
+
+If a command does not show up right after an update, set `THEO_GUILD_IDS` to
+your server id: Theo then also registers commands to that server directly,
+which Discord shows immediately instead of after the global rollout. The
+startup log prints every command that was synced.
+
+## What Theo can do by voice
+
+Beyond the basics, these tools are available to the language model (each has a
+minimum access level, enforced in code, not just in the prompt):
+
+| Tool | Level | Example |
+| --- | --- | --- |
+| time, dice, who is in the channel, channel info, `who_am_i`, `list_voices` | guest | "Theo, who am I to you?" |
+| `change_voice` | trusted | "Theo, switch to a male Australian voice" / "the next one" |
+| `set_voice_style` | trusted | "Talk a bit slower and deeper" |
+| `leave_voice_channel` | trusted | "Theo, you can go now" (says goodbye, then leaves) |
+| `reset_conversation` | trusted | "Forget everything we said" |
+| `set_wake_mode` | admin | "Only answer when I say your name" |
+
+Add your own in `theo/llm/tools.py` with `@registry.register(schema, min_level=Level.X)`.
+
+## Who is Theo talking to?
+
+With one human in the channel Theo just answers. With several people he works
+out whether a remark is for him (`theo/voice/awareness.py`):
+
+1. Said his name: answer.
+2. Opened with someone else's name ("Sam, did you see...") and no wake word: ignore.
+3. The same person replies within `FOLLOW_UP_S` after Theo answered them and nobody else spoke: follow-up, answer.
+4. Still inside the 3-minute window but not an obvious follow-up: the model decides,
+   and replies `<silent>` (never spoken, and erased from memory) if it was not meant for him.
+5. Anything else: ignore.
+
+Theo also keeps a short rolling log of what everyone said, so he knows the
+room context when someone does ask him something, and he is told each
+person's name and access level. **Privacy:** the log lives only in memory, is
+dropped after `ROOM_CONTEXT_S` seconds, and is only shown to the model when
+someone addresses Theo. Set `ROOM_CONTEXT_S=0` to disable it entirely.
+
+## Who can do what: roles and access levels
+
+| Level | Meaning |
+| --- | --- |
+| `blocked` | Theo ignores them completely (not even transcribed) |
+| `guest` | Can talk to Theo and use harmless tools |
+| `member` | The default for everyone |
+| `trusted` | Can change Theo's voice, make him leave, reset memory, `/say` |
+| `admin` | Models, wake mode, role mapping. Discord *Administrator* / *Manage Server* count as admin |
+| `owner` | The server owner and anyone in `THEO_OWNER_IDS` |
+
+```
+/access role  role:@DJ     level:trusted
+/access role  role:@Muted  level:blocked
+/access default level:guest      # everyone without a mapped role can only chat
+/access list
+```
+
+A person's level is the **highest** of their mapped roles, their Discord
+permissions and the server default (`blocked` wins over everything except
+owner). To restrict newcomers, lower the default and promote roles instead of
+mapping a role to `guest`. You can only hand out levels below your own. Mappings
+are per server and kept in `settings.json`.

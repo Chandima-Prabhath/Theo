@@ -9,6 +9,9 @@ Slash commands:
 
 Text fallback: mention Theo (or DM) to talk to the same brain in text,
 including tool calls, without voice.
+
+Access: every command and tool is gated by the caller's access level, mapped
+from their Discord roles (``/access``; see theo/access.py).
 """
 from __future__ import annotations
 
@@ -20,11 +23,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from theo.access import AccessDenied, AccessManager, Level, require
 from theo.commands import register_commands, settings_text
 from theo.config import Config
 from theo.settings import SettingsStore
 from theo.llm.client import NIMClient
 from theo.llm.history import ConversationHistory
+from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
@@ -46,6 +51,7 @@ class TheoBot(commands.Bot):
         self.cfg = cfg
         self.settings = SettingsStore(cfg)
         self.settings.load()  # saved /commands changes override .env
+        self.access = AccessManager(cfg, self.settings)
         self.nim = NIMClient(cfg)
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
@@ -58,23 +64,28 @@ class TheoBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         if self.tree.get_commands():  # re-login guard: commands already registered
-            await self.tree.sync()
+            await self._sync_commands()
             return
         bot = self
+        self.tree.on_error = self._on_tree_error
 
         @bot.tree.command(name="join", description="Theo joins the voice channel you are in")
+        @require(Level.MEMBER)
         async def join_cmd(interaction: discord.Interaction) -> None:
             await bot._cmd_join(interaction)
 
         @bot.tree.command(name="leave", description="Theo disconnects from voice")
+        @require(Level.TRUSTED)
         async def leave_cmd(interaction: discord.Interaction) -> None:
             await bot._cmd_leave(interaction)
 
         @bot.tree.command(name="status", description="Show Theo's pipeline status")
+        @require(Level.MEMBER)
         async def status_cmd(interaction: discord.Interaction) -> None:
             await bot._cmd_status(interaction)
 
         @bot.tree.command(name="say", description="Make Theo speak a line directly (no LLM turn)")
+        @require(Level.TRUSTED)
         async def say_cmd(
             interaction: discord.Interaction,
             text: app_commands.Range[str, 1, 500],
@@ -82,13 +93,43 @@ class TheoBot(commands.Bot):
             await bot._cmd_say(interaction, text)
 
         @bot.tree.command(name="reset", description="Clear Theo's conversation memory for this server")
+        @require(Level.TRUSTED)
         async def reset_cmd(interaction: discord.Interaction) -> None:
             await bot._cmd_reset(interaction)
 
         register_commands(self)
-        await self.tree.sync()
+        await self._sync_commands()
         asyncio.create_task(self._warmup(), name="theo-warmup")
         asyncio.create_task(self._refresh_voices(), name="theo-voices")
+
+    async def _sync_commands(self) -> None:
+        """Global sync, plus an instant per-guild copy for ``THEO_GUILD_IDS``
+        (global commands can take a while to show up in the Discord client)."""
+        names = sorted(c.name for c in self.tree.get_commands())
+        await self.tree.sync()
+        for gid in self.cfg.sync_guild_ids:
+            guild = discord.Object(id=gid)
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+        log.info(
+            "slash commands synced: %s%s",
+            ", ".join(f"/{n}" for n in names),
+            f" (instantly to {len(self.cfg.sync_guild_ids)} guild(s))" if self.cfg.sync_guild_ids else "",
+        )
+
+    async def _on_tree_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        if isinstance(error, AccessDenied):
+            msg = str(error)
+        else:
+            log.exception("slash command failed", exc_info=error)
+            msg = "Something went wrong running that command."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
 
     async def _refresh_voices(self) -> None:
         if await self.voices.refresh():
@@ -172,6 +213,7 @@ class TheoBot(commands.Bot):
     async def _cmd_status(self, interaction: discord.Interaction) -> None:
         session = self.sessions.get(interaction.guild_id)
         lines = [
+            f"**you** access level `{self.access.level_of(interaction.user, interaction.guild).label}`",
             settings_text(self),
             f"**tools** {', '.join(self.registry.names())}",
             f"**barge-in** {'on' if self.cfg.barge_in_enabled else 'off'}",
@@ -254,16 +296,27 @@ class TheoBot(commands.Bot):
         content = re.sub(r"<@!?%d>" % self.user.id, " ", message.content).strip()
         if not content:
             return
-        log.info("text turn from %s: %r", message.author, content[:120])
+        level = self.access.level_of(message.author, message.guild)
+        if level == Level.BLOCKED:
+            return
+        log.info("text turn from %s (%s): %r", message.author, level.label, content[:120])
         try:
-            reply = await self._run_text_turn(message, content)
+            reply = await self._run_text_turn(message, content, level)
         except Exception:  # noqa: BLE001
             log.exception("text turn failed")
             reply = "Something went wrong on my side. Try again in a moment."
         for chunk in _chunks(reply or "...", MAX_MESSAGE):
             await message.reply(chunk, mention_author=False)
+        session = self.sessions.get(message.guild.id) if message.guild else None
+        if session is not None:  # a tool may have asked to leave / reset
+            if session.leave_requested:
+                try:
+                    await session.speak("Okay, leaving now. Bye!", "en")
+                except Exception:  # noqa: BLE001
+                    log.exception("could not say goodbye")
+            session.after_turn()
 
-    async def _run_text_turn(self, message: discord.Message, content: str) -> str:
+    async def _run_text_turn(self, message: discord.Message, content: str, level: Level) -> str:
         key = message.guild.id if message.guild else message.author.id
         history = self.text_histories.setdefault(
             key, ConversationHistory(self.cfg.history_max_messages)
@@ -280,9 +333,10 @@ class TheoBot(commands.Bot):
         history.set_system(
             "You are Theo, a friendly AI assistant on Discord (text chat right now, "
             "not voice). Be helpful and concise; plain text, emojis only sparingly. "
-            "You have tools available; use them when useful. Never invent facts.\n"
+            "You have tools available; use them when useful. Never invent facts. "
+            "If a tool says PERMISSION DENIED, explain kindly what level is needed.\n"
             f"Current speaker: {message.author.display_name} "
-            f"(username: {message.author.name}).\n"
+            f"(username: {message.author.name}, access level: {level.label}).\n"
             f"Current time on the host: {now:%A, %Y-%m-%d %H:%M} ({now.tzname()})."
         )
         history.add("user", f"[{message.author.display_name}]: {content}")
@@ -293,31 +347,20 @@ class TheoBot(commands.Bot):
             speaker=message.author,
             bot_user=self.user,
             text_channel=message.channel,
+            bot=self,
+            session=session,
+            level=level,
         )
         async with message.channel.typing():
-            for _iteration in range(self.cfg.nim_max_tool_iterations):
-                response = await asyncio.to_thread(
-                    self.nim.chat, history.messages, self.registry.schemas()
-                )
-                if response.tool_calls:
-                    history.add_raw(
-                        {
-                            "role": "assistant",
-                            "content": response.content or "",
-                            "tool_calls": [tc.to_api() for tc in response.tool_calls],
-                        }
-                    )
-                    for tc in response.tool_calls:
-                        result = await self.registry.execute(tc.name, tc.arguments, ctx)
-                        history.add_raw(
-                            {"role": "tool", "tool_call_id": tc.id, "content": result}
-                        )
-                    continue
-                if response.text:
-                    history.add("assistant", response.text)
-                    return response.text
-                return "I came up blank on that one. Could you rephrase?"
-        return "Sorry, I got tangled up with my tools on that one."
+            return await run_llm_turn(
+                self.cfg,
+                self.nim,
+                self.registry,
+                history,
+                ctx,
+                empty_reply="I came up blank on that one. Could you rephrase?",
+                tangled_reply="Sorry, I got tangled up with my tools on that one.",
+            )
 
 
 def _chunks(text: str, limit: int) -> list[str]:

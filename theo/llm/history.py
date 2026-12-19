@@ -17,6 +17,7 @@ class ConversationHistory:
     def __init__(self, max_messages: int = 40) -> None:
         self._max = max_messages
         self._messages: deque = deque()
+        self._added = 0  # total messages ever appended (for checkpoint/rollback)
 
     def set_system(self, text: str) -> None:
         message = {"role": "system", "content": text}
@@ -27,11 +28,26 @@ class ConversationHistory:
 
     def add(self, role: str, content: str) -> None:
         self._messages.append({"role": role, "content": content})
+        self._added += 1
         self._trim()
 
     def add_raw(self, message: dict) -> None:
         self._messages.append(message)
+        self._added += 1
         self._trim()
+
+    def checkpoint(self) -> int:
+        """Marker for :meth:`rollback`."""
+        return self._added
+
+    def rollback(self, checkpoint: int) -> None:
+        """Forget everything appended since ``checkpoint`` (e.g. a turn Theo stayed silent on)."""
+        n = self._added - checkpoint
+        while n > 0 and self._messages and self._messages[-1].get("role") != "system":
+            self._messages.pop()
+            n -= 1
+        self._added = checkpoint
+        self._fix_dangling_tools()
 
     def clear(self) -> None:
         self._messages.clear()

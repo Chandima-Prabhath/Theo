@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 
 import edge_tts
@@ -19,15 +20,57 @@ log = logging.getLogger("theo.voices")
 CACHE_PATH = Path("voices_cache.json")
 
 
+# "Microsoft Emma Online (Natural) - English (United States)"
+_FRIENDLY_RE = re.compile(r"-\s*(?P<lang>[^()]+?)\s*(?:\((?P<country>[^()]*(?:\([^()]*\))?[^()]*)\))?\s*$")
+
+# a few Edge "countries" are really regions/scripts; show a real place instead
+_COUNTRY_FIXES = {
+    "mainland": "China",
+    "hong kong sar": "Hong Kong",
+    "taiwan": "Taiwan",
+    "simplified": "China",
+    "traditional": "Taiwan",
+    "brazil": "Brazil",
+}
+
+
+def split_friendly(friendly: str, locale: str = "") -> tuple[str, str]:
+    """(language, country) parsed from an Edge FriendlyName, with fallbacks."""
+    language = country = ""
+    m = _FRIENDLY_RE.search(friendly or "")
+    if m:
+        language = (m.group("lang") or "").strip()
+        country = (m.group("country") or "").strip()
+    if not language:
+        language = locale.split("-")[0] if locale else ""
+    if not country and "-" in locale:
+        country = locale.split("-", 1)[1]
+    if "," in country and "-" in locale:  # e.g. "Mandarin, Simplified": use the region code
+        country = locale.split("-", 1)[1]
+    country = _COUNTRY_FIXES.get(country.lower(), country)
+    return language, country
+
+
+def _enrich(v: dict) -> dict:
+    """Add the derived ``language`` / ``country`` / ``lang`` fields (also for old caches)."""
+    language, country = split_friendly(v.get("friendly", ""), v.get("locale", ""))
+    v.setdefault("language", language)
+    v.setdefault("country", country)
+    v["lang"] = v.get("locale", "").split("-")[0].lower()
+    return v
+
+
 def _slim(v: dict) -> dict:
     tag = v.get("VoiceTag") or {}
-    return {
-        "name": v.get("ShortName", ""),
-        "locale": v.get("Locale", ""),
-        "gender": v.get("Gender", ""),
-        "friendly": v.get("FriendlyName", ""),
-        "personalities": ", ".join(tag.get("VoicePersonalities") or []),
-    }
+    return _enrich(
+        {
+            "name": v.get("ShortName", ""),
+            "locale": v.get("Locale", ""),
+            "gender": v.get("Gender", ""),
+            "friendly": v.get("FriendlyName", ""),
+            "personalities": ", ".join(tag.get("VoicePersonalities") or []),
+        }
+    )
 
 
 class VoiceCatalog:
@@ -43,9 +86,9 @@ class VoiceCatalog:
         try:
             data = json.loads(self.cache_path.read_text(encoding="utf-8"))
             if isinstance(data, list) and data:
-                self.voices = data
+                self.voices = [_enrich(v) for v in data]
                 self.source = "cache"
-                log.info("edge-tts voice catalog: %d voices from cache", len(data))
+                log.info("edge-tts voice catalog: %d voices from cache", len(self.voices))
         except (OSError, ValueError):
             pass
 
@@ -82,13 +125,45 @@ class VoiceCatalog:
     def locales(self) -> list[str]:
         return sorted({v["locale"] for v in self.voices})
 
-    def search(self, query: str = "", locale: str = "", gender: str = "", limit: int = 25) -> list[dict]:
+    # ---- categories (gender / language / country) ----
+
+    def genders(self) -> list[str]:
+        return sorted({v["gender"] for v in self.voices if v["gender"]})
+
+    def languages(self, country: str = "") -> list[str]:
+        """Language names (``English``), optionally only those spoken in ``country``."""
+        c = country.lower().strip()
+        return sorted({v["language"] for v in self.voices if v["language"] and (not c or v["country"].lower() == c)})
+
+    def countries(self, language: str = "") -> list[str]:
+        """Country names, optionally only those with a voice in ``language``."""
+        lang = language.lower().strip()
+        return sorted({v["country"] for v in self.voices if v["country"] and (not lang or v["language"].lower() == lang)})
+
+    def search(
+        self,
+        query: str = "",
+        locale: str = "",
+        gender: str = "",
+        limit: int = 25,
+        *,
+        language: str = "",
+        country: str = "",
+    ) -> list[dict]:
+        """Filter the catalog. ``language`` / ``country`` accept the display name
+        (``English``, ``Sri Lanka``) or a code (``en``, ``si-LK``) and match
+        case-insensitively."""
         q, loc, g = query.lower().strip(), locale.lower().strip(), gender.lower().strip()
+        lang, ctry = language.lower().strip(), country.lower().strip()
         out = []
         for v in self.voices:
             if loc and not v["locale"].lower().startswith(loc):
                 continue
             if g and v["gender"].lower() != g:
+                continue
+            if lang and lang not in (v["language"].lower(), v["lang"]):
+                continue
+            if ctry and ctry not in (v["country"].lower(), v["locale"].lower().split("-")[-1]):
                 continue
             hay = f'{v["name"]} {v["friendly"]} {v["personalities"]}'.lower()
             if q and q not in hay:
