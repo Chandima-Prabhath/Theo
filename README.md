@@ -23,8 +23,8 @@ on ~1-2 GB RAM and 2+ CPU cores.
 > STT (install, model download, transcription timing/accuracy, keyterm biasing)
 > were integration-tested live from the dev sandbox, and all modules import-check
 > cleanly. The Discord glue needs a bot token and a first run against a real
-> voice channel. See the
-> [roadmap](https://github.com/Chandima-Prabhath/Theo/issues) for the milestone order.
+> voice channel. See [docs/ROADMAP.md](docs/ROADMAP.md) for the milestone order
+> (also mirrored as GitHub issues via `scripts/make_github_issues.sh`).
 
 ## How it listens ("wake word + window")
 
@@ -72,24 +72,33 @@ Mention `@Theo` in any text channel (or DM) for the same brain in text.
 ## Layout
 
 ```
-theo/
-  main.py            entry point (python -m theo)
-  config.py          env-driven configuration
-  bot.py             slash commands, text fallback, session management
-  llm/
-    client.py        NIM streaming client + tool-call parsing (validated live)
-    tools.py         tool registry: list_voice_members, channel info, time, dice
-    history.py       rolling OpenAI-format conversation memory
-  voice/
-    session.py       per-guild orchestrator: STT -> wake -> LLM(+tools) -> TTS
-    receiver.py      discord-ext-voice-recv sink (per-user VAD + barge-in)
-    vad.py           PCM conversion + webrtcvad utterance state machine
-    stt.py           moonshine-voice wrapper (CPU, keyterm-biased)
-    tts.py           edge-tts wrapper with per-language voices
-    wakeword.py      fuzzy wake word + per-user unlock windows
-docs/
-  ARCHITECTURE.md    pipeline, threading model, state machines, tuning
-  RESEARCH.md        SDK/engine comparisons + live validation evidence
+.                       run `python -m theo` from here
+  requirements.txt      dependencies
+  .env.example          annotated configuration template (copy to .env)
+  theo/
+    main.py            entry point (python -m theo)
+    config.py          env-driven configuration
+    bot.py             slash commands, text fallback, session management
+    llm/
+      client.py        NIM streaming client + tool-call parsing (validated live)
+      tools.py         tool registry: list_voice_members, channel info, time, dice
+      history.py       rolling OpenAI-format conversation memory
+    voice/
+      session.py       per-guild orchestrator: STT -> wake -> LLM(+tools) -> TTS
+      receiver.py      discord-ext-voice-recv sink (per-user VAD + barge-in)
+      vad.py           PCM conversion + webrtcvad utterance state machine
+      stt.py           moonshine-voice wrapper (CPU, keyterm-biased)
+      tts.py           edge-tts wrapper with per-language voices
+      wakeword.py      fuzzy wake word + per-user unlock windows
+  docs/
+    ARCHITECTURE.md    pipeline, threading model, state machines, tuning
+    RESEARCH.md       SDK/engine comparisons + live validation evidence
+    ROADMAP.md         milestone plan M1-M6
+  scripts/
+    verify_theo_moonshine.py  end-to-end integration check (run after install)
+    moonshine_smoke.py        STT accuracy/latency probe on synthetic speech
+    test_nim.py               live NIM endpoint probe (streaming + tool calls)
+    make_github_issues.sh     create the roadmap issues on GitHub (needs gh)
 ```
 
 ## Tuning
