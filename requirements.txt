@@ -2,7 +2,8 @@
 # Versions below were integration-tested together (Python 3.12).
 
 discord.py[voice]>=2.7
-davey>=0.1
+# davey 0.2+ needs transition calls that discord.py 2.7.1 never makes -> deaf (NoDecryptorForUser)
+davey>=0.1.6,<0.2
 discord-ext-voice-recv>=0.5.2a179
 PyNaCl>=1.5
 requests>=2.31

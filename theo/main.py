@@ -24,6 +24,17 @@ def preflight() -> list[str]:
         import davey  # noqa: F401
     except ImportError:
         problems.append("`davey` is missing (needed for encrypted voice): pip install davey")
+    else:
+        from importlib.metadata import version
+
+        dv = version("davey")
+        major_minor = tuple(int(x) for x in dv.split(".")[:2])
+        if major_minor >= (0, 2) and discord.version_info < (2, 8):
+            problems.append(
+                f"davey {dv} is incompatible with discord.py {discord.__version__} "
+                "(Theo would hear nothing: NoDecryptorForUser). "
+                "Run: pip install 'davey>=0.1.6,<0.2'"
+            )
     if shutil.which("ffmpeg") is None:
         problems.append(
             "ffmpeg not found, so Theo cannot speak. Fedora: "
