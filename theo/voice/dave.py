@@ -60,8 +60,12 @@ def make_dave_decrypt(inner, vc, media_audio):
                     "DAVE decrypt failed for user %s (ok=%d fail=%d): %s | %s",
                     user_id, stats["ok"], stats["fail"], exc, info,
                 )
-            # Never hand an undecryptable frame to the Opus decoder. Typically
-            # NoDecryptorForUser: the MLS group has not admitted that speaker yet.
+            # No DAVE trailer => the frame is plain Opus (sender not yet E2EE, or a
+            # transition window): "UnencryptedWhenPassthroughDisabled". Pass it on.
+            if not data.endswith(DAVE_MAGIC):
+                return data
+            # Genuine DAVE frame we cannot decrypt (e.g. keys not installed yet):
+            # never feed ciphertext to the Opus decoder.
             return OPUS_SILENCE
 
     return decrypt_rtp
