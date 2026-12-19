@@ -1,0 +1,12 @@
+# Theo - CPU-only voice assistant for Discord
+# Versions below were integration-tested together (Python 3.12).
+
+discord.py[voice]>=2.5
+discord-ext-voice-recv>=0.1
+PyNaCl>=1.5
+requests>=2.31
+python-dotenv>=1.0
+edge-tts>=7.0
+moonshine-voice>=0.1.6
+webrtcvad-wheels>=2.0.14
+numpy>=1.26

@@ -1,0 +1,27 @@
+# secrets - never commit
+.env
+*.key
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# local model / audio caches
+.cache/
+hf_cache/
+*.mp3
+*.wav
+theo_*.mp3
+
+# tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# editors / os
+.idea/
+.vscode/
+.DS_Store
