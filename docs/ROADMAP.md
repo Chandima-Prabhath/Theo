@@ -65,3 +65,16 @@ channel, observed by a human.
 - [ ] Document deploy on a 2-core VPS
 
 **Exit**: `docker compose up` produces a joinable bot.
+
+## M7 — Roles, tools and room awareness (done on `feature/voice-categories-roles`)
+
+- [x] Voice catalog categorised by gender / language / country (`/tts browse`)
+- [x] Tools to change voice and style, leave the call, reset memory, set wake mode
+- [x] Discord role -> access level mapping (`/access`), enforced for commands and tools
+- [x] Addressee detection in busy channels, `<silent>` replies, room context log
+- [ ] Try it live: tune `FOLLOW_UP_S`, check false "ignore" cases from real logs
+- [ ] Per-user voice preferences (each person hears their own voice choice)
+- [ ] Speaker-change detection inside one long utterance (VAD merges overlapping talkers)
+
+## M8 — Memory, personality, Discord actions, HUD (done)
+Memory with relationships, guarded Discord action tools, HUD page. Next: internet-search tool feeding the HUD, Discord Activity wrapper, Ollama embeddings, per-user voice preferences.

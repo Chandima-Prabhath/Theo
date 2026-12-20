@@ -24,6 +24,11 @@ PERSISTED: dict[str, type] = {
     "wake_mode": str,
     "nim_model": str,
     "nim_temperature": float,
+    "ollama_model": str,
+    "tts_order": str,
+    "hud_token": str,
+    "llm_order": str,
+    "access_config": dict,
 }
 
 
@@ -63,14 +68,15 @@ class SettingsStore:
         self._write()
 
     def reset(self, *keys: str) -> list[str]:
-        """Drop overrides (all when no keys given); returns the cleared keys.
+        """Drop overrides (everything except the access roles when no keys given); returns the cleared keys.
 
         Values go back to what ``.env`` / the defaults say at the next restart
         (live values for the cleared keys are restored from a fresh Config.load).
         """
         fresh = Config.load()
         cleared = []
-        for key in keys or list(self.overrides):
+        # a blanket reset must not silently wipe who is allowed to do what
+        for key in keys or [k for k in self.overrides if k != "access_config"]:
             if key in self.overrides:
                 del self.overrides[key]
                 setattr(self.cfg, key, getattr(fresh, key))

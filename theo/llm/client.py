@@ -1,5 +1,9 @@
-"""Synchronous NVIDIA NIM (OpenAI-compatible) chat client with streaming,
-tool-call accumulation and a small retry layer.
+"""Synchronous OpenAI-compatible chat clients (NVIDIA NIM and Ollama) with
+streaming, tool-call accumulation and a small retry layer.
+
+``NIMClient`` talks to NVIDIA's hosted endpoint, ``OllamaClient`` to a local
+Ollama server (the self-hosted backup). Both return the same ``NIMResponse``;
+``theo.llm.failover.FailoverLLM`` chains them.
 
 The public method is blocking (requests based); call it from async code via
 ``asyncio.to_thread``.  Validated live against
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -57,7 +62,22 @@ class NIMResponse:
 
     @property
     def text(self) -> str:
-        return self.content.strip()
+        # some small reasoning models leak <think>...</think> into the content
+        return _THINK_RE.sub("", self.content).strip()
+
+
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+
+
+def _parse_args(raw) -> dict:
+    """Tool arguments arrive as a JSON string (NIM) or already as an object (Ollama)."""
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {"_raw": raw if isinstance(raw, str) else ""}
+    return value if isinstance(value, dict) else {"_raw": raw}
 
 
 class NIMError(RuntimeError):
@@ -65,18 +85,38 @@ class NIMError(RuntimeError):
 
 
 class NIMClient:
-    """Small, dependency-light client for the NIM chat/completions endpoint."""
+    """Small, dependency-light client for an OpenAI-style chat/completions endpoint.
+
+    This class is the NVIDIA NIM provider; subclasses override the few hooks
+    below (``model``, ``timeout``, ``extra_payload``...) for other servers.
+    """
+
+    name = "nim"
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.url = cfg.nim_base_url.rstrip("/") + "/chat/completions"
+        self.url = self._base_url().rstrip("/") + "/chat/completions"
         self._session = requests.Session()
-        self._session.headers.update(
-            {
-                "Authorization": f"Bearer {cfg.nvidia_api_key}",
-                "Content-Type": "application/json",
-            }
-        )
+        self._session.headers.update({"Content-Type": "application/json", **self._auth_headers()})
+
+    # ---- provider hooks (overridden by OllamaClient)
+
+    def _base_url(self) -> str:
+        return self.cfg.nim_base_url
+
+    def _auth_headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.cfg.nvidia_api_key}"}
+
+    @property
+    def model(self) -> str:
+        return self.cfg.nim_model
+
+    @property
+    def timeout_s(self) -> float:
+        return self.cfg.nim_timeout_s
+
+    def _extra_payload(self) -> dict:
+        return {"reasoning_effort": self.cfg.nim_reasoning_effort} if self.cfg.nim_reasoning_effort else {}
 
     # ------------------------------------------------------------------ API
 
@@ -88,43 +128,45 @@ class NIMClient:
         stream: bool = True,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        attempts: int = 2,
     ) -> NIMResponse:
         payload: dict = {
-            "model": self.cfg.nim_model,
+            "model": self.model,
             "messages": messages,
             "temperature": self.cfg.nim_temperature if temperature is None else temperature,
             "top_p": 1,
             "max_tokens": self.cfg.nim_max_tokens if max_tokens is None else max_tokens,
             "stream": stream,
         }
-        if self.cfg.nim_reasoning_effort:
-            payload["reasoning_effort"] = self.cfg.nim_reasoning_effort
+        payload.update(self._extra_payload())
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
         last_error: str | None = None
-        for attempt in range(2):
+        for attempt in range(max(1, attempts)):
             try:
                 headers = {"Accept": "text/event-stream" if stream else "application/json"}
                 r = self._session.post(
                     self.url, json=payload, headers=headers, stream=stream,
-                    timeout=(5, self.cfg.nim_timeout_s),
+                    timeout=(5, self.timeout_s),
                 )
                 if r.status_code == 200:
                     return self._parse_stream(r) if stream else self._parse_json(r)
                 last_error = f"HTTP {r.status_code}: {r.text[:300]}"
                 if r.status_code in {429, 500, 502, 503, 504}:
                     wait = 2.0 * (attempt + 1)
-                    log.warning("NIM %s; retrying in %.0fs", last_error, wait)
-                    time.sleep(wait)
+                    if attempt + 1 < attempts:
+                        log.warning("%s %s; retrying in %.0fs", self.name, last_error, wait)
+                        time.sleep(wait)
                     continue
                 raise NIMError(last_error)
             except requests.RequestException as exc:
                 last_error = str(exc)
-                log.warning("NIM request error; retrying: %s", last_error)
-                time.sleep(2.0 * (attempt + 1))
-        raise NIMError(f"NIM request failed after retries: {last_error}")
+                if attempt + 1 < attempts:
+                    log.warning("%s request error; retrying: %s", self.name, last_error)
+                    time.sleep(2.0 * (attempt + 1))
+        raise NIMError(f"{self.name} request failed: {last_error}")
 
     # -------------------------------------------------------------- parsing
 
@@ -136,11 +178,13 @@ class NIMClient:
         tool_calls = []
         for tc in message.get("tool_calls") or []:
             fn = tc.get("function", {})
-            try:
-                args = json.loads(fn.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                args = {"_raw": fn.get("arguments", "")}
-            tool_calls.append(ToolCall(id=tc.get("id", ""), name=fn.get("name", ""), arguments=args))
+            tool_calls.append(
+                ToolCall(
+                    id=tc.get("id") or f"call_{len(tool_calls)}",
+                    name=fn.get("name", ""),
+                    arguments=_parse_args(fn.get("arguments")),
+                )
+            )
         return NIMResponse(
             content=message.get("content") or "",
             reasoning=message.get("reasoning_content") or "",
@@ -195,12 +239,8 @@ class NIMClient:
             slot = raw_tool_calls[idx]
             if not slot["name"]:
                 continue
-            try:
-                args = json.loads(slot["args"]) if slot["args"] else {}
-            except json.JSONDecodeError:
-                args = {"_raw": slot["args"]}
             tool_calls.append(
-                ToolCall(id=slot["id"], name=slot["name"], arguments=args)
+                ToolCall(id=slot["id"] or f"call_{idx}", name=slot["name"], arguments=_parse_args(slot["args"]))
             )
         return NIMResponse(
             content="".join(content_parts),
@@ -209,3 +249,64 @@ class NIMClient:
             finish_reason=finish,
             usage=usage,
         )
+
+
+class OllamaClient(NIMClient):
+    """Self-hosted backup: a local Ollama server's OpenAI-compatible endpoint.
+
+    Meant for small CPU-friendly models (see OLLAMA_MODEL in .env.example).
+    Differences from NIM handled here: no API key, no ``reasoning_effort``,
+    non-streamed requests when tools are offered (the most portable way to get
+    tool calls out of Ollama), and a one-time retry without tools for models
+    that do not support them.
+    """
+
+    name = "ollama"
+
+    def __init__(self, cfg: Config) -> None:
+        self._no_tools_for: str | None = None  # model that rejected tools
+        super().__init__(cfg)
+
+    def _base_url(self) -> str:
+        return self.cfg.ollama_base_url.rstrip("/") + "/v1"
+
+    def _auth_headers(self) -> dict:
+        return {}
+
+    @property
+    def model(self) -> str:
+        return self.cfg.ollama_model
+
+    @property
+    def timeout_s(self) -> float:
+        return self.cfg.ollama_timeout_s
+
+    def _extra_payload(self) -> dict:
+        return {}
+
+    def chat(self, messages, tools=None, *, stream: bool = True, **kw) -> NIMResponse:
+        if tools and self._no_tools_for == self.model:
+            tools = None
+        try:
+            return super().chat(messages, tools, stream=stream and not tools, **kw)
+        except NIMError as exc:
+            if tools and "does not support tools" in str(exc):
+                log.warning("ollama model %s has no tool support; continuing without tools", self.model)
+                self._no_tools_for = self.model
+                return super().chat(messages, None, stream=stream, **kw)
+            raise
+
+    # ---- health ----
+
+    def probe(self) -> str:
+        """One line for the startup log / /status: is the server up and the model pulled?"""
+        try:
+            r = self._session.get(self.cfg.ollama_base_url.rstrip("/") + "/api/tags", timeout=3)
+            r.raise_for_status()
+            names = [m.get("name", "") for m in r.json().get("models", [])]
+        except (requests.RequestException, ValueError) as exc:
+            return f"server not reachable at {self.cfg.ollama_base_url} ({exc.__class__.__name__})"
+        wanted = self.model if ":" in self.model else self.model + ":latest"
+        if wanted in names or self.model in names:
+            return f"ready, model {self.model} is pulled"
+        return f"server is up but model {self.model} is missing: run `ollama pull {self.model}`"

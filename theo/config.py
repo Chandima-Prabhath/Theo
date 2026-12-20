@@ -6,7 +6,7 @@ so no secret is ever committed to the repository.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -94,6 +94,48 @@ class Config:
     tts_pitch: str = "+0Hz"
     tts_volume: str = "+0%"
 
+    # access control (see theo/access.py). owner_ids comes from THEO_OWNER_IDS;
+    # access_config is edited with /access and saved in settings.json
+    owner_ids: tuple[int, ...] = ()
+    access_config: dict = field(default_factory=dict)
+
+    # who-is-talking-to-whom (see theo/voice/awareness.py)
+    follow_up_s: float = 15.0  # a reply within this long after Theo spoke to you is a follow-up
+    room_context_s: float = 90.0  # how far back "recent room chatter" reaches
+    auto_setup: bool = True  # create Theo's access roles in every server on startup
+
+    # LLM providers, tried in this order ("nim,ollama"; change live with /llm)
+    llm_order: str = "nim,ollama"
+    llm_cooldown_s: float = 30.0  # a failed provider is skipped for this long
+    # self-hosted backup (Ollama): small models only, this runs on CPU
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen2.5:3b"
+    ollama_timeout_s: float = 60.0
+    # HUD: live screen for Theo (off by default: it shows live conversation)
+    hud_enabled: bool = False
+    hud_host: str = "127.0.0.1"
+    hud_port: int = 8765
+    hud_public_url: str = ""  # e.g. https://hud.example.com, used when building the /hud link
+    hud_token: str = ""  # generated on first start and saved
+    # extra personality text appended to Theo's prompt, e.g. "You are a woman called Theo; you love astronomy."
+    persona_extra: str = ""
+    # memory (see theo/memory): a SQLite file next to the bot
+    memory_enabled: bool = True
+    memory_path: str = "theo_memory.db"
+    memory_budget_chars: int = 1400  # how much memory goes into each prompt (small models: keep it small)
+    memory_scene_idle_s: float = 180.0  # a conversation is "over" after this much silence
+    greet_on_join: bool = True  # say hello to known people when they join the call
+    greet_cooldown_s: float = 6 * 3600
+    # TTS engines, tried in this order ("phonon,edge"; change live with /tts engine)
+    tts_order: str = "phonon,edge"
+    # Phonon: self-hosted OpenAI-compatible TTS. Empty URL = not used.
+    phonon_base_url: str = ""
+    phonon_voice: str = "Zoey"
+    phonon_languages: tuple[str, ...] = ("en",)  # languages the Phonon server speaks (PTTS_LANG)
+    phonon_timeout_s: float = 20.0
+    # IANA timezone Theo reports times in (empty = the host's own)
+    timezone: str = ""
+
     # resilience
     nim_timeout_s: float = 30.0
     filler_after_s: float = 5.0  # say "One moment" if the LLM takes longer (0 = off)
@@ -136,19 +178,69 @@ class Config:
             tts_rate=os.environ.get("EDGE_TTS_RATE", "+0%"),
             tts_pitch=os.environ.get("EDGE_TTS_PITCH", "+0Hz"),
             tts_volume=os.environ.get("EDGE_TTS_VOLUME", "+0%"),
+            owner_ids=tuple(int(x) for x in _csv("THEO_OWNER_IDS", "") if x.isdigit()),
+            follow_up_s=_float("FOLLOW_UP_S", 15.0),
+            room_context_s=_float("ROOM_CONTEXT_S", 90.0),
+            auto_setup=_bool("AUTO_SETUP", True),
+            llm_order=os.environ.get("LLM_PROVIDERS", "nim,ollama").strip().lower(),
+            llm_cooldown_s=_float("LLM_COOLDOWN_S", 30.0),
+            ollama_base_url=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/"),
+            ollama_model=os.environ.get("OLLAMA_MODEL", "qwen2.5:3b"),
+            ollama_timeout_s=_float("OLLAMA_TIMEOUT_S", 60.0),
+            timezone=os.environ.get("THEO_TIMEZONE", "").strip(),
+            persona_extra=os.environ.get("THEO_PERSONA_EXTRA", "").strip(),
+            hud_enabled=_bool("HUD_ENABLED", False),
+            hud_host=os.environ.get("HUD_HOST", "127.0.0.1").strip(),
+            hud_port=int(_float("HUD_PORT", 8765)),
+            hud_public_url=os.environ.get("HUD_PUBLIC_URL", "").strip().rstrip("/"),
+            hud_token=os.environ.get("HUD_TOKEN", "").strip(),
+            memory_enabled=_bool("MEMORY_ENABLED", True),
+            memory_path=os.environ.get("MEMORY_PATH", "theo_memory.db"),
+            memory_budget_chars=int(_float("MEMORY_BUDGET_CHARS", 1400)),
+            memory_scene_idle_s=_float("MEMORY_SCENE_IDLE_S", 180.0),
+            greet_on_join=_bool("GREET_ON_JOIN", True),
+            greet_cooldown_s=_float("GREET_COOLDOWN_S", 6 * 3600),
+            tts_order=os.environ.get("TTS_PROVIDERS", "phonon,edge").strip().lower(),
+            phonon_base_url=os.environ.get("PHONON_BASE_URL", "").strip().rstrip("/"),
+            phonon_voice=os.environ.get("PHONON_VOICE", "Zoey").strip(),
+            phonon_languages=tuple(x.strip().lower()[:2] for x in _csv("PHONON_LANGUAGES", "en") if x.strip()),
+            phonon_timeout_s=_float("PHONON_TIMEOUT_S", 20.0),
             nim_timeout_s=_float("NIM_TIMEOUT_S", 30.0),
             filler_after_s=_float("FILLER_AFTER_S", 5.0),
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),
             stale_utterance_s=_float("STALE_UTTERANCE_S", 30.0),
         )
 
+    @property
+    def providers(self) -> list[str]:
+        """Provider names in priority order, unknown names dropped."""
+        out: list[str] = []
+        for name in self.llm_order.replace(";", ",").split(","):
+            name = name.strip().lower()
+            if name in ("nim", "ollama") and name not in out:
+                out.append(name)
+        return out
+
     def validate(self) -> list[str]:
         """Returns a list of human-readable problems (empty means OK)."""
         problems = []
         if not self.discord_token:
             problems.append("DISCORD_TOKEN is not set (get one from the Discord dev portal).")
-        if not self.nvidia_api_key:
-            problems.append("NVIDIA_API_KEY is not set (get one from build.nvidia.com).")
+        providers = self.providers
+        if not providers:
+            problems.append("LLM_PROVIDERS must list at least one of: nim, ollama")
+        if "nim" in providers and not self.nvidia_api_key:
+            problems.append(
+                "NVIDIA_API_KEY is not set (get one from build.nvidia.com), "
+                "or set LLM_PROVIDERS=ollama to run fully self-hosted."
+            )
+        if self.timezone:
+            try:
+                from zoneinfo import ZoneInfo
+
+                ZoneInfo(self.timezone)
+            except Exception:  # noqa: BLE001
+                problems.append(f"THEO_TIMEZONE '{self.timezone}' is not a valid IANA timezone (e.g. Asia/Colombo)")
         if self.stt_language not in STT_LANGUAGES:
             problems.append(
                 f"STT_LANGUAGE '{self.stt_language}' has no moonshine model; "
