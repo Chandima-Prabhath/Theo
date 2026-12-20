@@ -26,6 +26,7 @@ PERSISTED: dict[str, type] = {
     "nim_temperature": float,
     "ollama_model": str,
     "tts_order": str,
+    "hud_token": str,
     "llm_order": str,
     "access_config": dict,
 }

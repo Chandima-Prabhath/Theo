@@ -16,6 +16,7 @@ from their Discord roles (``/access``; see theo/access.py).
 from __future__ import annotations
 
 import asyncio
+import secrets
 import logging
 import re
 
@@ -30,6 +31,9 @@ from theo.settings import SettingsStore
 from theo import clock
 from theo.llm import prompts
 from theo.llm.failover import FailoverLLM
+from theo.hud.bus import HudBus
+from theo.hud.server import HudServer
+from theo.hud.texthud import TextHud
 from theo.memory.manager import MemoryManager
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
@@ -58,6 +62,9 @@ class TheoBot(commands.Bot):
         self._prepared = False
         self.nim = FailoverLLM(cfg)
         self.memory = MemoryManager(cfg, self.nim)
+        self.hud = HudBus()
+        self.text_hud = TextHud(self.hud)
+        self.hud_server: HudServer | None = None
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
         self.tts = TTSRouter(cfg, self.voices)
@@ -169,7 +176,29 @@ class TheoBot(commands.Bot):
         except Exception:  # noqa: BLE001
             log.exception("STT warmup failed; model will lazy-load on first use")
 
+    async def _start_hud(self) -> None:
+        if not self.cfg.hud_enabled:
+            return
+        if not self.cfg.hud_token:  # generated once, then kept in settings.json
+            self.settings.set(hud_token=secrets.token_urlsafe(24))
+        self.hud_server = HudServer(self.hud, self.cfg.hud_host, self.cfg.hud_port, self.cfg.hud_token)
+        try:
+            await self.hud_server.start()
+        except OSError as exc:
+            log.error("HUD could not start on %s:%s (%s)", self.cfg.hud_host, self.cfg.hud_port, exc)
+            self.hud_server = None
+            return
+        if self.cfg.hud_host not in ("127.0.0.1", "localhost", "::1"):
+            log.warning("HUD is reachable from the network (%s). Put it behind HTTPS (a reverse proxy) "
+                        "because the token travels in the link.", self.cfg.hud_host)
+
+    def hud_link(self, guild_id: int | None = None) -> str:
+        base = self.cfg.hud_public_url or f"http://{'localhost' if self.cfg.hud_host in ('0.0.0.0', '::') else self.cfg.hud_host}:{self.cfg.hud_port}"
+        return f"{base}/?token={self.cfg.hud_token}" + (f"&guild={guild_id}" if guild_id else "")
+
     async def close(self) -> None:
+        if self.hud_server is not None:
+            await self.hud_server.stop()
         try:
             await self.memory.stop()  # consolidate open conversations before exiting
         except Exception:  # noqa: BLE001
@@ -191,6 +220,7 @@ class TheoBot(commands.Bot):
         if not self._prepared:  # on_ready also fires after reconnects
             self._prepared = True
             self.memory.start()
+            await self._start_hud()
             log.info("memory: %s", self.memory.store.stats() if self.cfg.memory_enabled else "disabled")
             await self._prepare_all()
         log.info(
@@ -314,6 +344,8 @@ class TheoBot(commands.Bot):
             elif before.channel and after.channel.id != before.channel.id:
                 await self.teardown_session(member.guild.id, "bot was moved")
             return
+        if member.guild.id in self.sessions:
+            self.hud.roster(member.guild.id, session.hud_roster())
         joined = (
             not member.bot
             and after.channel is not None

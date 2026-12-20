@@ -111,6 +111,12 @@ class Config:
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:3b"
     ollama_timeout_s: float = 60.0
+    # HUD: live screen for Theo (off by default: it shows live conversation)
+    hud_enabled: bool = False
+    hud_host: str = "127.0.0.1"
+    hud_port: int = 8765
+    hud_public_url: str = ""  # e.g. https://hud.example.com, used when building the /hud link
+    hud_token: str = ""  # generated on first start and saved
     # extra personality text appended to Theo's prompt, e.g. "You are a woman called Theo; you love astronomy."
     persona_extra: str = ""
     # memory (see theo/memory): a SQLite file next to the bot
@@ -183,6 +189,11 @@ class Config:
             ollama_timeout_s=_float("OLLAMA_TIMEOUT_S", 60.0),
             timezone=os.environ.get("THEO_TIMEZONE", "").strip(),
             persona_extra=os.environ.get("THEO_PERSONA_EXTRA", "").strip(),
+            hud_enabled=_bool("HUD_ENABLED", False),
+            hud_host=os.environ.get("HUD_HOST", "127.0.0.1").strip(),
+            hud_port=int(_float("HUD_PORT", 8765)),
+            hud_public_url=os.environ.get("HUD_PUBLIC_URL", "").strip().rstrip("/"),
+            hud_token=os.environ.get("HUD_TOKEN", "").strip(),
             memory_enabled=_bool("MEMORY_ENABLED", True),
             memory_path=os.environ.get("MEMORY_PATH", "theo_memory.db"),
             memory_budget_chars=int(_float("MEMORY_BUDGET_CHARS", 1400)),

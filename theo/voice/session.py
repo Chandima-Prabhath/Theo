@@ -94,7 +94,7 @@ class VoiceSession:
         self.nim = nim
         self.registry = registry
 
-        self.state = IDLE
+        self._state = IDLE
         self.voice: voice_recv.VoiceRecvClient | None = None
         self.sink: TheoSink | None = None
         self.history = ConversationHistory(cfg.history_max_messages)
@@ -165,6 +165,8 @@ class VoiceSession:
         except BaseException:
             await self.stop()  # never leave a half-started voice client behind
             raise
+        if self.hud is not None:
+            self.hud.session_started(self.guild.id, str(self.channel), self.hud_roster())
         self.state = LISTENING
         log.info("session started: guild=%s channel=%s", self.guild, self.channel)
 
@@ -211,6 +213,8 @@ class VoiceSession:
             await self.voice.disconnect(force=True)
             self.voice = None
         self.state = IDLE
+        if self.hud is not None:
+            self.hud.session_ended(self.guild.id)
         log.info("session stopped: guild=%s", self.guild)
 
     # --------------------------------------------- requests made by LLM tools
@@ -238,6 +242,26 @@ class VoiceSession:
             asyncio.create_task(
                 self.bot.teardown_session(self.guild.id, "asked to leave"), name="theo-leave"
             )
+
+    # ---- HUD ----
+
+    @property
+    def hud(self):
+        return getattr(self.bot, "hud", None)
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @state.setter
+    def state(self, value: str) -> None:
+        self._state = value
+        if self.hud is not None:
+            self.hud.state(self.guild.id, value)
+
+    def hud_roster(self) -> list[dict]:
+        return [{"id": m.id, "name": m.display_name, "bot": False} for m in self._human_members()] + \
+               [{"id": 0, "name": "Theo", "bot": True}]
 
     def status(self) -> dict:
         return {
@@ -328,6 +352,8 @@ class VoiceSession:
             return
 
         line = self.tracker.record(member, text, to_theo=addressing is not Addressing.AMBIGUOUS)
+        if self.hud is not None and addressing is not Addressing.AMBIGUOUS:
+            self.hud.line(self.guild.id, member.display_name, text)
         if addressing is Addressing.DIRECT:
             self.unlock.unlock(member.id)
             prompt = self.wake.strip(text)
@@ -368,6 +394,12 @@ class VoiceSession:
             self.state = LISTENING
             return
 
+        if self.hud is not None:
+            if addressing is Addressing.AMBIGUOUS:  # now we know it was for us
+                self.hud.line(self.guild.id, member.display_name, text)
+            self.hud.line(self.guild.id, "Theo", reply, role="theo")
+            self.hud.stats(self.guild.id, llm=getattr(self.nim, "active", None),
+                           tts=getattr(self.tts, "last_engine", None), reply=f"{time.monotonic() - t0:.1f}s")
         self.unlock.unlock(member.id)  # only a real answer keeps the window open
         self.bot.memory.observe(member, self.guild, prompt, reply, self._human_members())
         self.state = SPEAKING

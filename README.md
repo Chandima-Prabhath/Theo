@@ -275,3 +275,17 @@ permissions and the server default (`blocked` wins over everything except
 owner). To restrict newcomers, lower the default and promote roles instead of
 mapping a role to `guest`. You can only hand out levels below your own. Mappings
 are per server and kept in `settings.json`.
+
+## Discord actions (Theo "uses Discord like a person")
+
+Theo can list/read channels, send messages and DMs, move/mute/timeout/kick members, create/delete channels and change roles, but only when the person asking has the required access level. Safety rules: hierarchy is checked (nobody can act on someone above them), mentions are never pinged, actions are rate-limited (6/min per server) and audited, and risky ones (DM, timeout, kick, delete channel, change role) are two-step: Theo asks, and the same person must confirm in a later turn within 90 seconds. Give the bot the matching Discord permissions (Manage Roles, Manage Channels, Kick/Moderate Members, Move/Mute Members) for the actions you want.
+
+## HUD (virtual screen)
+
+Discord bots cannot officially stream video or "Go Live"; the libraries that do it use user tokens, which breaks Discord's ToS, so Theo does not do that. Instead Theo serves a JARVIS-style HUD web page showing the live transcript, who is in the call, an orb that reacts to speaking/thinking, and result panels (time, dice, lists, ...).
+
+1. Set `HUD_ENABLED=true` (and optionally `HUD_PORT`, `HUD_PUBLIC_URL`) and restart.
+2. Run `/hud link` (admin) to get your private link. Anyone with the link can watch, so treat it like a password.
+3. Open it in a browser, or share that window/tab into the call with Discord's screen share, or capture it in OBS.
+
+`/hud start|stop|clear` control the optional live embed in a text channel. Private memory tools are never shown on the HUD. A native Discord Activity (Embedded App SDK) is a possible future step.

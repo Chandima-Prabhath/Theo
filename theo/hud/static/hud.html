@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Theo HUD</title>
+<style>
+  :root {
+    --bg: #04070c; --ink: #d7f3ff; --dim: #6f8b99; --line: rgba(92, 225, 255, .16);
+    --cyan: #5ce1ff; --amber: #ffb454; --mint: #7dffb2; --red: #ff6b6b;
+    --accent: var(--cyan);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--mono); overflow: hidden; }
+  body::before { content: ""; position: fixed; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 45%, rgba(92,225,255,.07), transparent 60%),
+                repeating-linear-gradient(0deg, rgba(255,255,255,.015) 0 1px, transparent 1px 3px); }
+  body[data-state="thinking"] { --accent: var(--amber); }
+  body[data-state="speaking"] { --accent: var(--mint); }
+  body[data-link="down"] { --accent: var(--red); }
+
+  .hud { position: relative; height: 100%; display: grid; gap: 16px; padding: 18px 22px;
+    grid-template-columns: minmax(200px, 1fr) minmax(280px, 2fr) minmax(220px, 1fr);
+    grid-template-rows: auto 1fr auto; grid-template-areas: "head head head" "left core right" "foot foot foot"; }
+  header { grid-area: head; display: flex; align-items: baseline; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: .5em; font-weight: 600; color: var(--accent); text-shadow: 0 0 18px var(--accent); }
+  header .where { color: var(--dim); letter-spacing: .12em; text-transform: uppercase; font-size: 12px; }
+  header .link { margin-left: auto; font-size: 12px; letter-spacing: .15em; color: var(--dim); }
+  header .link::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px;
+    background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+
+  section { min-height: 0; display: flex; flex-direction: column; }
+  h2 { margin: 0 0 10px; font-size: 11px; letter-spacing: .3em; font-weight: 500; color: var(--dim); text-transform: uppercase; }
+  h2::after { content: ""; display: block; height: 1px; margin-top: 6px; background: linear-gradient(90deg, var(--accent), transparent 70%); opacity: .5; }
+
+  #left { grid-area: left; } #right { grid-area: right; } #core { grid-area: core; align-items: center; justify-content: center; position: relative; }
+  #roster { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  #roster li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  #roster .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+  #roster li.talking .dot { background: var(--cyan); box-shadow: 0 0 12px var(--cyan); }
+  #roster li.bot .dot { background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+
+  #orb { width: min(100%, 62vh); aspect-ratio: 1; }
+  #stateword { position: absolute; bottom: 4%; letter-spacing: .5em; font-size: 12px; color: var(--accent); text-transform: uppercase; }
+  #subtitle { position: absolute; top: 4%; max-width: 90%; text-align: center; font-size: 17px; color: var(--ink); min-height: 1.5em; text-wrap: balance; }
+
+  #feed { overflow: auto; display: flex; flex-direction: column; gap: 10px; padding-right: 4px; scroll-behavior: smooth; }
+  .line { border-left: 2px solid var(--line); padding-left: 10px; animation: in .3s ease-out; }
+  .line .who { color: var(--cyan); font-size: 11px; letter-spacing: .15em; text-transform: uppercase; }
+  .line.theo { border-color: var(--mint); } .line.theo .who { color: var(--mint); }
+  .line.aside { opacity: .45; }
+  .line .t { margin-top: 1px; overflow-wrap: anywhere; }
+
+  #panels { position: absolute; right: 0; bottom: 0; left: 0; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; pointer-events: none; }
+  .panel { pointer-events: auto; min-width: 190px; max-width: 320px; padding: 10px 14px; background: rgba(4,12,20,.82);
+    border: 1px solid var(--line); border-top: 2px solid var(--accent); backdrop-filter: blur(6px); animation: in .35s ease-out;
+    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); }
+  .panel h3 { margin: 0 0 4px; font-size: 11px; letter-spacing: .25em; color: var(--accent); text-transform: uppercase; font-weight: 500; }
+  .panel .b { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .panel.code .b { color: var(--mint); } .panel.metric .b { font-size: 26px; }
+
+  footer { grid-area: foot; display: flex; gap: 22px; flex-wrap: wrap; color: var(--dim); font-size: 12px; letter-spacing: .1em;
+    border-top: 1px solid var(--line); padding-top: 10px; }
+  footer b { color: var(--ink); font-weight: 500; }
+  #notice { position: fixed; inset: 0; display: none; place-items: center; background: rgba(4,7,12,.92); text-align: center; padding: 24px; z-index: 5; }
+  #notice.on { display: grid; }
+
+  @keyframes in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @media (max-width: 860px) {
+    html, body { overflow: auto; }
+    .hud { height: auto; min-height: 100%; grid-template-columns: 1fr; grid-template-areas: "head" "core" "right" "left" "foot"; }
+    #orb { width: min(86vw, 420px); } #core { min-height: 420px; }
+  }
+  @media (prefers-reduced-motion: reduce) { .line, .panel { animation: none; } }
+</style>
+</head>
+<body data-state="idle" data-link="down">
+<div id="notice"><div><h2 style="color:var(--amber)">NO ACCESS TOKEN</h2><p>Open the link from <b>/hud link</b> in Discord.<br>It contains <code>?token=…</code></p></div></div>
+<div class="hud">
+  <header><h1>THEO</h1><span class="where" id="where">standby</span><span class="link" id="link">LINK DOWN</span></header>
+  <section id="left"><h2>In the call</h2><ul id="roster"></ul></section>
+  <section id="core"><div id="subtitle"></div><canvas id="orb" width="900" height="900"></canvas><div id="stateword">idle</div><div id="panels"></div></section>
+  <section id="right"><h2>Transcript</h2><div id="feed"></div></section>
+  <footer id="stats"></footer>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  let token = params.get("token") || sessionStorage.getItem("theo-hud-token") || "";
+  if (params.get("token")) { sessionStorage.setItem("theo-hud-token", token); history.replaceState(null, "", location.pathname + (params.get("guild") ? "?guild=" + params.get("guild") : "")); }
+  const guild = params.get("guild") || "";
+  if (!token) $("notice").classList.add("on");
+
+  const S = { state: "idle", level: 0, target: 0, t: 0 };
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const text = (el, s) => { el.textContent = s; return el; };
+  const el = (tag, cls, s) => { const e = document.createElement(tag); if (cls) e.className = cls; if (s != null) e.textContent = s; return e; };
+
+  function setState(s) { S.state = s; document.body.dataset.state = s; $("stateword").textContent = s; }
+  function setLink(up) { document.body.dataset.link = up ? "up" : "down"; $("link").textContent = up ? "LINK ONLINE" : "LINK DOWN"; }
+
+  function roster(members) {
+    const ul = $("roster"); ul.replaceChildren();
+    (members || []).forEach(m => { const li = el("li", m.bot ? "bot" : ""); li.dataset.id = m.id; li.append(el("span", "dot"), el("span", "", m.name)); ul.append(li); });
+  }
+  function addLine(l) {
+    const feed = $("feed");
+    const d = el("div", "line " + (l.role === "theo" ? "theo" : "") + (l.to_theo === false ? " aside" : ""));
+    d.append(el("div", "who", l.who + (l.to_theo === false && l.role !== "theo" ? "  ·  not to me" : "")), el("div", "t", l.text));
+    feed.append(d); while (feed.children.length > 60) feed.firstChild.remove(); feed.scrollTop = feed.scrollHeight;
+    if (l.role === "theo") $("subtitle").textContent = l.text; else if (l.to_theo !== false) $("subtitle").textContent = "";
+    if (l.role !== "theo" && l.to_theo !== false) flashTalker(l.who);
+  }
+  function flashTalker(name) {
+    document.querySelectorAll("#roster li").forEach(li => { if (li.textContent === name) { li.classList.add("talking"); setTimeout(() => li.classList.remove("talking"), 1800); } });
+  }
+  function addPanel(p) {
+    const box = $("panels");
+    const d = el("div", "panel " + p.kind); d.dataset.id = p.id; d.append(el("h3", "", p.title), el("div", "b", p.body)); box.append(d);
+    while (box.children.length > 3) box.firstChild.remove();
+    setTimeout(() => d.remove(), 90000);
+  }
+  function stats(s) {
+    const f = $("stats"); f.replaceChildren();
+    Object.entries(s || {}).forEach(([k, v]) => { const sp = el("span", "", k.toUpperCase() + " "); sp.append(el("b", "", String(v))); f.append(sp); });
+  }
+  function load(snap) {
+    const h = snap.hud || {};
+    $("where").textContent = h.active ? h.channel : "standby";
+    setState(h.state || "idle"); roster(h.members); stats(h.stats);
+    $("feed").replaceChildren(); (h.transcript || []).forEach(addLine);
+    $("panels").replaceChildren(); (h.panels || []).slice(-3).forEach(addPanel);
+  }
+
+  function onEvent(e) {
+    const d = e.data;
+    switch (e.type) {
+      case "snapshot": load(e); break;
+      case "session": load({ hud: d }); break;
+      case "state": setState(d.state); break;
+      case "roster": roster(d.members); break;
+      case "line": addLine(d); break;
+      case "panel": addPanel(d); break;
+      case "panels_clear": $("panels").replaceChildren(); break;
+      case "stats": stats(d); break;
+    }
+  }
+
+  let ws, backoff = 1000;
+  function connect() {
+    if (!token) return;
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?token=" + encodeURIComponent(token) + (guild ? "&guild=" + guild : ""));
+    ws.onopen = () => { setLink(true); backoff = 1000; };
+    ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (_) {} };
+    ws.onclose = (ev) => { setLink(false); if (ev.code === 1006 || ev.code === 1001) setTimeout(connect, backoff = Math.min(backoff * 1.6, 15000)); };
+  }
+  connect();
+
+  // ---- the orb -------------------------------------------------------------
+  const cv = $("orb"), g = cv.getContext("2d");
+  function color() { return getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#5ce1ff"; }
+  function draw(ts) {
+    const t = ts / 1000, W = cv.width, c = W / 2, col = color();
+    const speed = reduce ? .05 : ({ idle: .12, listening: .35, thinking: 1.6, speaking: .7 }[S.state] || .2);
+    S.t += speed * 0.016;
+    S.target = { idle: .05, listening: .22 + .06 * Math.sin(t * 2), thinking: .35, speaking: .45 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) }[S.state] || .1;
+    S.level += (S.target - S.level) * .08;
+    g.clearRect(0, 0, W, W);
+    g.lineCap = "round"; g.strokeStyle = col; g.fillStyle = col;
+    // glow core
+    const grd = g.createRadialGradient(c, c, 0, c, c, W * .2 * (1 + S.level));
+    grd.addColorStop(0, col + "cc"); grd.addColorStop(1, "transparent");
+    g.globalAlpha = .55 + S.level * .4; g.fillStyle = grd; g.beginPath(); g.arc(c, c, W * .22 * (1 + S.level), 0, 7); g.fill();
+    g.globalAlpha = 1;
+    // rings of ticks, alternating direction
+    [[.46, 90, 1], [.40, 60, -1.4], [.33, 40, 2]].forEach(([r, n, v], i) => {
+      g.lineWidth = 2; g.globalAlpha = .35 + .3 * S.level;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2 + S.t * v, len = (k % 5 === 0 ? 22 : 10) * (1 + (S.state === "speaking" ? S.level * (.6 + .4 * Math.sin(k * 3 + t * 9)) : 0));
+        g.beginPath(); g.moveTo(c + Math.cos(a) * r * W, c + Math.sin(a) * r * W); g.lineTo(c + Math.cos(a) * (r * W - len), c + Math.sin(a) * (r * W - len)); g.stroke();
+      }
+    });
+    // arcs: orbit faster while thinking
+    g.globalAlpha = .9; g.lineWidth = 5;
+    for (let i = 0; i < 3; i++) {
+      const a0 = S.t * (2 + i) * (i % 2 ? -1 : 1) + i * 2.1, span = S.state === "thinking" ? 1.3 : .7;
+      g.beginPath(); g.arc(c, c, W * (.27 - i * .03), a0, a0 + span); g.stroke();
+    }
+    g.globalAlpha = .5; g.lineWidth = 1.5; g.beginPath(); g.arc(c, c, W * .49, 0, 7); g.stroke();
+    g.beginPath(); g.arc(c, c, W * .1 + S.level * 18, 0, 7); g.stroke();
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

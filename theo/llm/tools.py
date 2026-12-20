@@ -92,6 +92,9 @@ class ToolRegistry:
         try:
             result = await fn(ctx, arguments or {})
             log.info("tool %s(%s) -> %s", name, arguments, (result or "")[:150])
+            hud = getattr(ctx.bot, "hud", None)
+            if hud is not None and ctx.guild is not None:
+                hud.tool(ctx.guild.id, name, result)
             return result
         except Exception as exc:  # noqa: BLE001 - tools must not crash a turn
             log.exception("tool %s failed", name)
@@ -550,6 +553,48 @@ def build_default_registry() -> ToolRegistry:
         if ctx.bot is None or ctx.speaker is None:
             return "Memory is not available."
         return ctx.bot.memory.set_nickname(ctx.speaker, str(args.get("nickname") or ""))
+
+    # ------------------------------------------------------------------
+    # HUD
+    # ------------------------------------------------------------------
+
+    @registry.register(
+        {
+            "type": "function",
+            "function": {
+                "name": "show_on_hud",
+                "description": (
+                    "Put something on the HUD screen that people in the call can see, e.g. a list, a result or notes "
+                    "('show that on screen'). Anyone watching can read it: never put private or sensitive "
+                    "information there. Keep the body short."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "body": {"type": "string", "description": "Plain text; use new lines for lists"},
+                        "kind": {"type": "string", "enum": ["text", "list", "code", "metric"]},
+                        "clear_first": {"type": "boolean", "description": "Remove the other panels first"},
+                    },
+                    "required": ["title", "body"],
+                },
+            },
+        },
+        min_level=Level.MEMBER,
+    )
+    async def show_on_hud(ctx: ToolContext, args: dict) -> str:
+        hud = getattr(ctx.bot, "hud", None)
+        if hud is None or ctx.guild is None:
+            return "The HUD is not running."
+        from theo.memory import safety
+
+        body = str(args.get("body") or "")
+        if safety.contains_secret(body):
+            return "That looks like a secret, so I won't put it on screen."
+        if args.get("clear_first"):
+            hud.clear_panels(ctx.guild.id)
+        hud.panel(ctx.guild.id, str(args.get("title") or "Note"), body, str(args.get("kind") or "text"))
+        return "It's on the HUD now."
 
     from theo.llm import discord_tools  # imported here: it needs ToolRegistry from this module
 

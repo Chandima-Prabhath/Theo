@@ -5,4 +5,4 @@ Pipeline: Discord voice (discord-ext-voice-recv) -> webrtcvad segmentation
 tool calls -> edge-tts speech.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

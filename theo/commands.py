@@ -10,6 +10,7 @@ immediately and are saved to settings.json, so they survive a restart.
     /settings [reset]
     /access role|clear|default|list|whoami|setup
     /memory view|forget|export|wipe|stats
+    /hud link|start|stop|clear
 """
 from __future__ import annotations
 
@@ -494,11 +495,49 @@ class MemoryGroup(app_commands.Group):
             "**memory** " + " · ".join(f"{k} {v}" for k, v in st.items()) + "\n" + "\n".join(log_lines), ephemeral=True)
 
 
+class HudGroup(app_commands.Group):
+    """The HUD: Theo's live screen."""
+
+    def __init__(self, bot: "TheoBot") -> None:
+        super().__init__(name="hud", description="Theo's live HUD screen", guild_only=True)
+        self.bot = bot
+
+    @app_commands.command(name="link", description="Get the private link to the HUD web page")
+    @require(Level.ADMIN)
+    async def link(self, interaction: discord.Interaction) -> None:
+        if self.bot.hud_server is None:
+            await interaction.response.send_message(
+                "The HUD is off. Set `HUD_ENABLED=true` in `.env` and restart me.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"**HUD link** (private: anyone with it can watch the live conversation)\n{self.bot.hud_link(interaction.guild_id)}\n"
+            "Open it in a browser, or share that window in a Discord call / use it as an OBS browser source.", ephemeral=True)
+
+    @app_commands.command(name="start", description="Post a live HUD message in this channel")
+    @require(Level.ADMIN)
+    async def start(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message("HUD started here.", ephemeral=True)
+        await self.bot.text_hud.start(interaction.guild_id, interaction.channel)
+
+    @app_commands.command(name="stop", description="Stop the live HUD message")
+    @require(Level.ADMIN)
+    async def stop(self, interaction: discord.Interaction) -> None:
+        stopped = self.bot.text_hud.stop(interaction.guild_id)
+        await interaction.response.send_message("Stopped." if stopped else "No live HUD message is running.", ephemeral=True)
+
+    @app_commands.command(name="clear", description="Remove the panels from the HUD")
+    @require(Level.TRUSTED)
+    async def clear(self, interaction: discord.Interaction) -> None:
+        self.bot.hud.clear_panels(interaction.guild_id)
+        await interaction.response.send_message("Cleared.", ephemeral=True)
+
+
 def register_commands(bot: "TheoBot") -> None:
     tree = bot.tree
     tree.add_command(TTSGroup(bot))
     tree.add_command(AccessGroup(bot))
     tree.add_command(MemoryGroup(bot))
+    tree.add_command(HudGroup(bot))
 
     @tree.command(name="stt", description="Switch the speech-recognition model (bigger = more accurate, slower)")
     @app_commands.describe(model="tiny is fastest, medium is most accurate")
