@@ -26,7 +26,10 @@ PERSISTED: dict[str, type] = {
     "nim_temperature": float,
     "ollama_model": str,
     "tts_order": str,
+    "phonon_voice": str,
     "hud_token": str,
+    "life_enabled": bool,
+    "life_may_speak": bool,
     "llm_order": str,
     "access_config": dict,
 }

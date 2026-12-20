@@ -30,7 +30,7 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
 from theo.voice.chunking import split_for_speech
-from theo.voice.router import sniff_ext
+from theo.voice.router import sniff_ext, wav_filters
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
 from theo.voice.receiver import TheoSink
@@ -111,6 +111,7 @@ class VoiceSession:
         self._watchdog_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_playback_end = 0.0
+        self._last_heard = time.monotonic()
         self._speaking = False
         self.started_at = time.time()
 
@@ -275,7 +276,40 @@ class VoiceSession:
 
     # ------------------------------------------------- callbacks from sink
 
+    def inject_text(self, member, text: str) -> None:
+        """A line typed on the HUD: handled like speech that was clearly meant for Theo (no wake word, no STT)."""
+        self._last_heard = time.monotonic()
+        try:
+            self._queue.put_nowait((member, text, time.monotonic()))
+        except asyncio.QueueFull:
+            log.warning("utterance queue full; dropping typed text from %s", member)
+
+    def quiet_for(self) -> float:
+        """Seconds since anyone last said anything in the call."""
+        return time.monotonic() - self._last_heard
+
+    def is_free(self) -> bool:
+        """True when nothing is going on that Theo should not interrupt."""
+        return (self.state == LISTENING and not self._speaking and self._queue.empty()
+                and self.voice is not None)
+
+    async def say_unprompted(self, text: str, language: str | None = None) -> bool:
+        """Speak without being asked (a thought from Theo's free time). False if the moment is not free."""
+        if not self.is_free():
+            return False
+        self.state = SPEAKING
+        try:
+            self.history.add("assistant", text)
+            if self.hud is not None:
+                self.hud.line(self.guild.id, "Theo", text, role="theo")
+            await self.speak(text, language or self.cfg.stt_language)
+        finally:
+            self._last_playback_end = time.monotonic()
+            self.state = LISTENING
+        return True
+
     async def _on_utterance(self, member, audio_f32) -> None:
+        self._last_heard = time.monotonic()
         try:
             self._queue.put_nowait((member, audio_f32, time.monotonic()))
         except asyncio.QueueFull:
@@ -314,10 +348,11 @@ class VoiceSession:
                 self._queue.task_done()
 
     async def _handle_utterance(self, member, audio_f32) -> None:
-        duration = audio_f32.size / 16000.0
+        typed = isinstance(audio_f32, str)  # a line typed on the HUD instead of audio
+        duration = 0.0 if typed else audio_f32.size / 16000.0
         # echo guard: short blips right after our own playback are mic echo
         guard_active = (time.monotonic() - self._last_playback_end) * 1000 < self.cfg.echo_guard_ms
-        if guard_active and duration < 1.0:
+        if guard_active and duration < 1.0 and not typed:
             log.debug("dropped echo-guard blip (%.2fs)", duration)
             return
 
@@ -326,7 +361,11 @@ class VoiceSession:
             log.debug("ignoring blocked user %s", member)
             return
 
-        text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
+        if typed:
+            level = min(level, Level.TRUSTED)  # the HUD page holds a token, not an identity: cap what it can do
+            text, language = audio_f32, self.cfg.stt_language
+        else:
+            text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
         if not text:
             log.info("STT returned nothing for %.1fs of audio from %s", duration, member)
             return
@@ -341,7 +380,7 @@ class VoiceSession:
             text,
             member,
             [m for m in humans if m.id != member.id],
-            wake_hit=self.wake.detect(text),
+            wake_hit=True if typed else self.wake.detect(text),
             unlocked=self.unlock.is_unlocked(member.id),
             needs_wake=self._needs_wake_word(),
             tracker=self.tracker,
@@ -351,6 +390,9 @@ class VoiceSession:
             log.info("not for me (%s): %r", addressing.value, text)
             return
 
+        life = getattr(self.bot, "life", None)
+        if life is not None and addressing is not Addressing.AMBIGUOUS:
+            life.touch()  # someone is here: free time pauses, her social need is met
         line = self.tracker.record(member, text, to_theo=addressing is not Addressing.AMBIGUOUS)
         if self.hud is not None and addressing is not Addressing.AMBIGUOUS:
             self.hud.line(self.guild.id, member.display_name, text)
@@ -444,7 +486,18 @@ class VoiceSession:
             memory=memory,
             mood=prompts.mood_line(clock.now(self.cfg.timezone)),
             persona_extra=self.cfg.persona_extra,
+            self_model=self._bot_text("self_model"),
+            inner=self._bot_text("inner_life"),
         )
+
+    def _bot_text(self, name: str) -> str:
+        """Text the bot builds about Theo herself (setup, inner life); empty if the bot has none."""
+        fn = getattr(self.bot, name, None)
+        try:
+            return fn() if callable(fn) else ""
+        except Exception:  # noqa: BLE001 - a prompt detail must never break a turn
+            log.exception("could not build %s", name)
+            return ""
 
     def _next_turn(self) -> int:
         self._turn += 1
@@ -488,12 +541,13 @@ class VoiceSession:
             return
         messages = [
             {"role": "system", "content": prompts.greeting_prompt(
-                hint=hint, now=clock.describe(self.cfg.timezone), persona_extra=self.cfg.persona_extra)},
+                hint=hint, now=clock.describe(self.cfg.timezone), persona_extra=self.cfg.persona_extra,
+                inner=self._bot_text("greeting_inner"))},
             {"role": "user", "content": f"({member.display_name} joined the call. Say hello.)"},
         ]
         try:
             response = await asyncio.to_thread(
-                self.nim.chat, messages, None, stream=False, temperature=0.8, max_tokens=70, attempts=1)
+                self.nim.chat, messages, None, stream=False, temperature=0.8, max_tokens=90, attempts=1)
         except Exception:  # noqa: BLE001
             log.warning("could not write a greeting", exc_info=True)
             return
@@ -550,7 +604,10 @@ class VoiceSession:
                 self.voice.stop_playing()
             if self.sink:
                 self.sink.reset_barge_in()
-            source = discord.FFmpegPCMAudio(path, options="-loglevel error")
+            options = "-loglevel error"
+            if audio[:4] == b"RIFF" and (af := wav_filters(self.cfg)):  # Phonon: speed/volume are applied here
+                options += f" -af {af}"
+            source = discord.FFmpegPCMAudio(path, options=options)
             done = asyncio.Event()
 
             def _after(error):

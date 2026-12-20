@@ -5,7 +5,7 @@ voice styling needs ``trusted``; models, wake mode and role mapping need
 ``admin`` (Discord Administrator / Manage Server count as admin). Changes apply
 immediately and are saved to settings.json, so they survive a restart.
 
-    /tts browse|voice|voices|engine|speed|pitch|volume|test|reset
+    /tts browse|voice|voices|engine|status|speed|pitch|volume|test|reset
     /stt model        /wake mode        /llm provider model primary temperature
     /settings [reset]
     /access role|clear|default|list|whoami|setup
@@ -23,6 +23,7 @@ import discord
 from discord import app_commands
 
 from theo.access import Level, require
+from theo.voice.router import PHONON_PREFIX, sniff_ext
 from theo.voice.stt import VALID_ARCHS
 from theo.voice.tts import LANGUAGE_VOICES
 
@@ -31,7 +32,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("theo.commands")
 
-TTS_KEYS = ("tts_voice_override", "tts_rate", "tts_pitch", "tts_volume")
+TTS_KEYS = ("tts_voice_override", "phonon_voice", "tts_order", "tts_rate", "tts_pitch", "tts_volume")
 
 
 def _clip(text: str, n: int = 1900) -> str:
@@ -43,8 +44,9 @@ def _label(v: dict) -> str:
     return f"{v['name']} · {v['gender']}{extra}"[:100]
 
 
-def _mp3_file(mp3: bytes, name: str = "preview.mp3") -> discord.File:
-    return discord.File(io.BytesIO(mp3), filename=name)
+def _mp3_file(audio: bytes, name: str = "preview") -> discord.File:
+    """Audio attachment named after what it really is (Phonon makes WAV, Edge makes MP3)."""
+    return discord.File(io.BytesIO(audio), filename=name + sniff_ext(audio))
 
 
 class TTSGroup(app_commands.Group):
@@ -58,9 +60,9 @@ class TTSGroup(app_commands.Group):
 
     # ---- voice ------------------------------------------------------------
 
-    @app_commands.command(name="voice", description="Pick Theo's voice (type to search the Edge voice list)")
+    @app_commands.command(name="voice", description="Pick Theo's voice: a Phonon voice (fast, local) or an Edge voice")
     @app_commands.describe(
-        voice="Voice name, e.g. en-US-AvaMultilingualNeural; start typing to search",
+        voice="Voice name, e.g. Zoey (Phonon) or en-US-AvaMultilingualNeural (Edge); start typing to search",
         gender="Narrow the suggestions to Female or Male voices",
         language="Narrow the suggestions to a language, e.g. English",
         country="Narrow the suggestions to a country, e.g. Sri Lanka",
@@ -75,25 +77,33 @@ class TTSGroup(app_commands.Group):
         country: Optional[str] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
-        catalog = self.bot.voices
+        tts, catalog = self.bot.tts, self.bot.voices
         name = voice.strip()
-        known = catalog.get(name)
-        if len(catalog) and known is None:
-            close = catalog.search(name, limit=5)
-            hint = ("\nDid you mean: " + ", ".join(f"`{v['name']}`" for v in close)) if close else ""
-            await interaction.followup.send(f"`{name}` is not an available Edge voice.{hint}\nTry `/tts voices`.")
-            return
-        name = known["name"] if known else name
+        found = tts.find_voice(name)
+        if found is None:
+            if len(catalog) or tts.phonon.voices:
+                close = [v["name"] for v in catalog.search(name, limit=5)]
+                close = [v for v in tts.phonon.voices if name.lower() in v.lower()][:5] + close
+                hint = ("\nDid you mean: " + ", ".join(f"`{v}`" for v in close)) if close else ""
+                await interaction.followup.send(f"`{name}` is not an available voice.{hint}\nTry `/tts voices`.")
+                return
+            found = ("edge", name)  # voice list not fetched yet: trust the name
+        engine, canonical = found
+        spec = f"{PHONON_PREFIX}{canonical}" if engine == "phonon" else canonical
         try:  # prove it works (and give a preview) before saving
-            mp3 = await self.bot.tts.synthesize("Hi, this is how I sound now.", voice=name)
+            audio = await tts.synthesize("Hi, this is how I sound now.", voice=spec)
         except Exception as exc:  # noqa: BLE001
-            await interaction.followup.send(f"Could not synthesize with `{name}`: `{exc}`. Voice unchanged.")
+            await interaction.followup.send(f"Could not synthesize with `{canonical}`: `{exc}`. Voice unchanged.")
             return
-        self.bot.settings.set(tts_voice_override=name)
-        await interaction.followup.send(f"Voice set to `{name}`.", file=_mp3_file(mp3))
+        if tts.choose(self.bot.settings, canonical) is None:  # catalog empty: keep the raw Edge name
+            self.bot.settings.set(tts_voice_override=canonical)
+        await interaction.followup.send(f"Voice set to `{canonical}` ({engine}).", file=_mp3_file(audio))
 
     @voice.autocomplete("voice")
     async def _voice_ac(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        cur = current.lower()
+        phonon = [app_commands.Choice(name=f"⚡ {v} (Phonon, local)"[:100], value=v)
+                  for v in self.bot.tts.phonon.voices if cur in v.lower()][:10]
         catalog = self.bot.voices
         if len(catalog):
             ns = interaction.namespace
@@ -104,9 +114,11 @@ class TTSGroup(app_commands.Group):
                 country=getattr(ns, "country", None) or "",
                 limit=25,
             )
-            return [app_commands.Choice(name=_label(v), value=v["name"]) for v in found]
-        names = sorted(set(LANGUAGE_VOICES.values()))
-        return [app_commands.Choice(name=n, value=n) for n in names if current.lower() in n.lower()][:25]
+            edge = [app_commands.Choice(name=_label(v), value=v["name"]) for v in found]
+        else:
+            names = sorted(set(LANGUAGE_VOICES.values()))
+            edge = [app_commands.Choice(name=n, value=n) for n in names if cur in n.lower()]
+        return (phonon + edge)[:25]
 
     # ---- list -------------------------------------------------------------
 
@@ -220,7 +232,13 @@ class TTSGroup(app_commands.Group):
                 "Phonon is not configured. Set `PHONON_BASE_URL` in `.env` and restart.", ephemeral=True)
             return
         self.bot.settings.set(tts_order=order)
-        await interaction.response.send_message(f"Speech engines: `{order}`.", ephemeral=True)
+        await interaction.response.send_message(
+            f"Speech engines: `{order}`.\n{self.bot.tts.explain()}", ephemeral=True)
+
+    @app_commands.command(name="status", description="Which speech engine will speak next, and why")
+    @require(Level.MEMBER)
+    async def status(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(self.bot.tts.explain(), ephemeral=True)
 
     # ---- tuning -----------------------------------------------------------
 
@@ -256,7 +274,10 @@ class TTSGroup(app_commands.Group):
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         try:
-            mp3 = await self.bot.tts.synthesize(text[:300], voice=voice.strip() if voice else None)
+            spec = voice.strip() if voice else None
+            if spec and (hit := self.bot.tts.find_voice(spec)) and hit[0] == "phonon":
+                spec = f"{PHONON_PREFIX}{hit[1]}"
+            mp3 = await self.bot.tts.synthesize(text[:300], voice=spec)
         except Exception as exc:  # noqa: BLE001
             await interaction.followup.send(f"TTS failed: `{exc}`")
             return
@@ -331,7 +352,8 @@ class VoicePickerView(discord.ui.View):
     async def use(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         mp3 = await self._synth(interaction, "Hi, this is how I sound now.")
         if mp3:
-            self.bot.settings.set(tts_voice_override=self.selected)
+            if self.bot.tts.choose(self.bot.settings, self.selected) is None:
+                self.bot.settings.set(tts_voice_override=self.selected)
             await interaction.followup.send(f"Voice set to `{self.selected}`.", file=_mp3_file(mp3), ephemeral=True)
 
 
@@ -339,7 +361,7 @@ def settings_text(bot: "TheoBot") -> str:
     c = bot.cfg
     lines = [
         f"**voice** `{bot.tts.voice_for(c.stt_language)}`"
-        + (" (chosen)" if c.tts_voice_override else " (default)"),
+        + (" (chosen)" if c.tts_voice_override or "phonon_voice" in bot.settings.overrides else " (default)"),
         f"**tts engines** {bot.tts.status_line()}",
         f"**tts tuning** speed `{c.tts_rate}` · pitch `{c.tts_pitch}` · volume `{c.tts_volume}`",
         f"**stt** `moonshine {c.stt_model}` ({c.stt_language})",
@@ -532,12 +554,86 @@ class HudGroup(app_commands.Group):
         await interaction.response.send_message("Cleared.", ephemeral=True)
 
 
+class LifeGroup(app_commands.Group):
+    """Theo's free time: what she does when nobody is talking to her."""
+
+    def __init__(self, bot: "TheoBot") -> None:
+        super().__init__(name="life", description="Theo's free time and journal", guild_only=True)
+        self.bot = bot
+
+    def _life(self):
+        return self.bot.life
+
+    @app_commands.command(name="status", description="How she is doing and what her free time looks like")
+    @require(Level.MEMBER)
+    async def status(self, interaction: discord.Interaction) -> None:
+        life = self._life()
+        await interaction.response.send_message(life.status() if life else "Free time is not running.", ephemeral=True)
+
+    @app_commands.command(name="pause", description="Stop her free time (she stays available to talk)")
+    @require(Level.ADMIN)
+    async def pause(self, interaction: discord.Interaction) -> None:
+        self.bot.settings.set(life_enabled=False)
+        if self._life():
+            self._life().touch()
+            self._life().publish()
+        await interaction.response.send_message("Paused. She won't do anything on her own until `/life resume`.", ephemeral=True)
+
+    @app_commands.command(name="resume", description="Let her have free time again")
+    @require(Level.ADMIN)
+    async def resume(self, interaction: discord.Interaction) -> None:
+        self.bot.settings.set(life_enabled=True)
+        if self._life():
+            self._life().paused = False
+            self._life().publish()
+        await interaction.response.send_message("Free time is on.", ephemeral=True)
+
+    @app_commands.command(name="speak", description="Allow or forbid her to speak up on her own in a call")
+    @require(Level.ADMIN)
+    async def speak(self, interaction: discord.Interaction, allowed: bool) -> None:
+        self.bot.settings.set(life_may_speak=allowed)
+        await interaction.response.send_message(
+            "She may speak up on her own." if allowed else "She will only write things down for later.", ephemeral=True)
+
+    @app_commands.command(name="now", description="Make her spend a moment of free time right now")
+    @require(Level.ADMIN)
+    async def now(self, interaction: discord.Interaction) -> None:
+        life = self._life()
+        if life is None:
+            await interaction.response.send_message("Free time is not running.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        urge = await life.step(force=True)
+        recent = life.store.recent_journal(1)
+        await interaction.followup.send(f"She felt like: **{urge}**.\n" + (recent[0]["text"] if recent else ""))
+
+    @app_commands.command(name="journal", description="Read her latest journal entries")
+    @require(Level.MEMBER)
+    async def journal(self, interaction: discord.Interaction) -> None:
+        life = self._life()
+        rows = life.store.recent_journal(6) if life else []
+        text = "\n\n".join(f"**{r['kind']}**: {r['text']}" for r in rows) or "Nothing yet."
+        await interaction.response.send_message(text[:1900], ephemeral=True)
+
+    @app_commands.command(name="export", description="Download her whole record (journal, goals, episodes) as JSON")
+    @require(Level.ADMIN)
+    async def export(self, interaction: discord.Interaction) -> None:
+        import json
+        life = self._life()
+        if life is None:
+            await interaction.response.send_message("Free time is not running.", ephemeral=True)
+            return
+        data = json.dumps(life.store.export(), indent=2).encode()
+        await interaction.response.send_message(file=discord.File(io.BytesIO(data), "theo-life.json"), ephemeral=True)
+
+
 def register_commands(bot: "TheoBot") -> None:
     tree = bot.tree
     tree.add_command(TTSGroup(bot))
     tree.add_command(AccessGroup(bot))
     tree.add_command(MemoryGroup(bot))
     tree.add_command(HudGroup(bot))
+    tree.add_command(LifeGroup(bot))
 
     @tree.command(name="stt", description="Switch the speech-recognition model (bigger = more accurate, slower)")
     @app_commands.describe(model="tiny is fastest, medium is most accurate")

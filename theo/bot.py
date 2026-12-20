@@ -38,6 +38,9 @@ from theo.memory.manager import MemoryManager
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
+from theo.life import LifeLoop
+from theo.web import WebClient, WebError
+from urllib.parse import urlparse
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
 from theo.voice.router import TTSRouter
@@ -62,7 +65,10 @@ class TheoBot(commands.Bot):
         self._prepared = False
         self.nim = FailoverLLM(cfg)
         self.memory = MemoryManager(cfg, self.nim)
-        self.hud = HudBus()
+        self.hud = HudBus(cfg.desk_path)
+        self.web = WebClient(cfg) if cfg.web_enabled else None
+        self.hud.on_say = self.hud_say
+        self.hud.on_open = self.hud_open
         self.text_hud = TextHud(self.hud)
         self.hud_server: HudServer | None = None
         self.stt = MoonshineSTT(cfg)
@@ -70,7 +76,8 @@ class TheoBot(commands.Bot):
         self.tts = TTSRouter(cfg, self.voices)
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
-        self.text_histories: dict[int, ConversationHistory] = {}
+        self.text_histories: dict = {}
+        self.life: LifeLoop | None = None
 
     # -------------------------------------------------------------- lifecycle
 
@@ -197,6 +204,8 @@ class TheoBot(commands.Bot):
         return f"{base}/?token={self.cfg.hud_token}" + (f"&guild={guild_id}" if guild_id else "")
 
     async def close(self) -> None:
+        if self.life is not None:
+            await self.life.stop()
         if self.hud_server is not None:
             await self.hud_server.stop()
         try:
@@ -214,6 +223,9 @@ class TheoBot(commands.Bot):
         if self.tts.phonon.enabled:
             note = await self.tts.probe()
             (log.info if note.startswith("ready") else log.warning)("phonon tts: %s", note)
+            if note.startswith("ready") and self.tts._plan(self.cfg.stt_language, None)[0] != "phonon":
+                log.warning("phonon is running but will NOT speak:\n%s", self.tts.explain())
+        log.info("tts: %s", self.tts.status_line())
         if "ollama" in self.cfg.providers:
             note = await asyncio.to_thread(self.nim.providers["ollama"].probe)
             (log.info if note.startswith("ready") else log.warning)("ollama: %s", note)
@@ -221,6 +233,7 @@ class TheoBot(commands.Bot):
             self._prepared = True
             self.memory.start()
             await self._start_hud()
+            self._start_life()
             log.info("memory: %s", self.memory.store.stats() if self.cfg.memory_enabled else "disabled")
             await self._prepare_all()
         log.info(
@@ -229,6 +242,116 @@ class TheoBot(commands.Bot):
             ", ".join(self.cfg.wake_words),
             self.cfg.unlock_seconds,
         )
+
+
+    # ------------------------------------------------------------- her own life
+
+    def _start_life(self) -> None:
+        try:
+            self.life = LifeLoop(self)
+        except Exception:  # noqa: BLE001 - a broken life database must not stop the bot
+            log.exception("could not start her free-time loop")
+            return
+        self.life.start()
+        log.info("free time: %s", self.life.status())
+
+    def self_model(self) -> str:
+        """True facts about how Theo is built right now, so she can answer questions about herself."""
+        c = self.cfg
+        llm = ", ".join(self.nim.order()) or "none"
+        tools = ", ".join(self.registry.names())
+        return (
+            f"- You are Theo, an AI running as a Discord bot. Your main language model is {c.nim_model} "
+            f"(providers in order: {llm}; a smaller local fallback takes over if the main one fails).\n"
+            f"- You hear with {c.stt_model} speech recognition; Discord does the voice activity detection.\n"
+            f"- You speak with: {self.tts.status_line()}.\n"
+            f"- You have a screen (the HUD, a desk of windows people can see) and "
+            f"{'free internet search and page reading' if self.web else 'no internet right now'}.\n"
+            f"- You remember people across conversations (memory {'on' if c.memory_enabled else 'off'}).\n"
+            f"- When nobody is talking to you, you have free time of your own "
+            f"({'on' if self.life and self.life.enabled else 'off'}), with a journal.\n"
+            f"- Your tools: {tools}."
+        )
+
+    def inner_life(self) -> str:
+        return self.life.inner_block() if self.life else ""
+
+    def greeting_inner(self) -> str:
+        return self.life.greeting_inner() if self.life else ""
+
+    # ----------------------------------------------------------- HUD input
+
+    def _hud_person(self):
+        """Who a line typed on the HUD is from: the owner if we can find them, else the only human in the call."""
+        for guild in self.guilds:
+            for oid in self.cfg.owner_ids:
+                m = guild.get_member(oid)
+                if m is not None:
+                    return m, guild
+        for gid, session in self.sessions.items():
+            try:
+                humans = [m for m in session.channel.members if not m.bot]
+            except Exception:  # noqa: BLE001
+                humans = []
+            if len(humans) == 1:
+                return humans[0], session.guild
+        return None, None
+
+    async def hud_say(self, text: str) -> None:
+        text = (text or "").strip()[:500]
+        if not text:
+            return
+        member, guild = self._hud_person()
+        if member is None:
+            gid = self.guilds[0].id if self.guilds else 0
+            self.hud.line(gid, "Theo", "I can't tell who is typing. Set THEO_OWNER_IDS to your Discord id, "
+                          "or join the call alone.", role="theo")
+            return
+        if self.life is not None:
+            self.life.touch()
+        session = self.sessions.get(guild.id)
+        if session is not None and getattr(session, "voice", None) is not None:
+            session.inject_text(member, text)  # same path as speech; it shows the line itself
+            return
+        self.hud.line(guild.id, member.display_name, text, role="user")
+        try:
+            reply = await self._run_hud_turn(member, guild, text)
+        except Exception:  # noqa: BLE001
+            log.exception("HUD turn failed")
+            reply = "Something went wrong on my side. Try again in a moment."
+        self.hud.line(guild.id, "Theo", reply or "...", role="theo")
+        self.memory.observe(member, guild, text, reply or "", [member])
+
+    async def _run_hud_turn(self, member, guild, text: str) -> str:
+        history = self.text_histories.setdefault(f"hud{guild.id}", ConversationHistory(self.cfg.history_max_messages))
+        level = min(self.access.level_of(member, guild), Level.TRUSTED)  # the page holds a token, not an identity
+        history.set_system(prompts.text_prompt(
+            speaker=member.display_name, username=member.name, level=level.label,
+            now=clock.describe(self.cfg.timezone),
+            memory=self.memory.context_for(member, guild, [member], text, private_ok=False),
+            mood=prompts.mood_line(clock.now(self.cfg.timezone)), persona_extra=self.cfg.persona_extra,
+            self_model=self.self_model(), inner=self.inner_life(), hud=True,
+        ))
+        history.add("user", f"[{member.display_name}]: {text}")
+        ctx = ToolContext(guild=guild, voice_members=[member], speaker=member, bot_user=self.user,
+                          bot=self, level=level, turn_id=int(asyncio.get_running_loop().time() * 1000))
+        return await run_llm_turn(self.cfg, self.nim, self.registry, history, ctx,
+                                  empty_reply="I came up blank on that one. Could you rephrase?",
+                                  tangled_reply="Sorry, I got tangled up with my tools on that one.")
+
+    async def hud_open(self, url: str) -> None:
+        """The /open box on the HUD: read the page and put it on the desk."""
+        if self.web is None:
+            return
+        url = (url or "").strip()[:2000]
+        if "://" not in url:
+            url = "https://" + url
+        try:
+            page = await asyncio.to_thread(self.web.fetch, url)
+        except WebError as exc:
+            self.hud.window("text", "Could not open page", f"{url}\n\n{exc}", key="page")
+            return
+        self.hud.window("page", (page.title or urlparse(url).hostname or "Web page")[:60], data=page.to_window(), key="page")
 
     # ------------------------------------------------------------ slash impl
 
@@ -399,6 +522,8 @@ class TheoBot(commands.Bot):
 
     async def _run_text_turn(self, message: discord.Message, content: str, level: Level) -> str:
         key = message.guild.id if message.guild else message.author.id
+        if self.life is not None:
+            self.life.touch()
         history = self.text_histories.setdefault(
             key, ConversationHistory(self.cfg.history_max_messages)
         )
@@ -422,6 +547,8 @@ class TheoBot(commands.Bot):
                 ),
                 mood=prompts.mood_line(clock.now(self.cfg.timezone)),
                 persona_extra=self.cfg.persona_extra,
+                self_model=self.self_model(),
+                inner=self.inner_life(),
             )
         )
         history.add("user", f"[{message.author.display_name}]: {content}")

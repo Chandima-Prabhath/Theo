@@ -280,12 +280,24 @@ are per server and kept in `settings.json`.
 
 Theo can list/read channels, send messages and DMs, move/mute/timeout/kick members, create/delete channels and change roles, but only when the person asking has the required access level. Safety rules: hierarchy is checked (nobody can act on someone above them), mentions are never pinged, actions are rate-limited (6/min per server) and audited, and risky ones (DM, timeout, kick, delete channel, change role) are two-step: Theo asks, and the same person must confirm in a later turn within 90 seconds. Give the bot the matching Discord permissions (Manage Roles, Manage Channels, Kick/Moderate Members, Move/Mute Members) for the actions you want.
 
-## HUD (virtual screen)
+## HUD: Theo's desk
 
-Discord bots cannot officially stream video or "Go Live"; the libraries that do it use user tokens, which breaks Discord's ToS, so Theo does not do that. Instead Theo serves a JARVIS-style HUD web page showing the live transcript, who is in the call, an orb that reacts to speaking/thinking, and result panels (time, dice, lists, ...).
+Discord bots cannot officially stream video or "Go Live" (the libraries that do use user tokens, against Discord's ToS), so Theo serves a web page instead, and you share that tab into the call or capture it in OBS. Discord keeps doing voice activity detection; the HUD is the interface.
+
+The page is a **desk**: a free-form workspace of windows Theo (and you) can use. She can put notes, lists, code, metrics, charts, search results, web pages in a reading view, live site frames, and small **playground** apps (sandboxed HTML/JS) on it. Windows can be dragged, resized, maximised, pinned and closed; the desk is saved and survives restarts. There is a **Call** tab (transcript, roster, orb) and a **Mind** tab (her mood, needs, goals, interests, and what she has been up to). At the bottom you can type to her (it is treated as speaking to her, no wake word) or `/open <url>` to read a page on the desk.
 
 1. Set `HUD_ENABLED=true` (and optionally `HUD_PORT`, `HUD_PUBLIC_URL`) and restart.
-2. Run `/hud link` (admin) to get your private link. Anyone with the link can watch, so treat it like a password.
-3. Open it in a browser, or share that window/tab into the call with Discord's screen share, or capture it in OBS.
+2. Run `/hud link` (admin) to get your private link. **The token is the key to the HUD: anyone with the link can watch and type to her**, so treat it like a password. Typed lines run with at most "trusted" access, never admin/owner.
+3. Set `THEO_OWNER_IDS` to your Discord id so typed lines are attributed to you (otherwise she only accepts them when exactly one human is in the call).
+
+## The internet (free, no keys)
+
+Theo can search and read the web with `web_search` and `open_page`: search goes through the `ddgs` package, then DuckDuckGo's HTML page, then Wikipedia as a last resort. Pages are fetched with a public-IP-only guard (no localhost/LAN, http/https only, redirects re-checked), turned into a clean reading view, and always handed to the model as untrusted data. Tune with `WEB_*` in `.env`, or `WEB_ENABLED=false` to switch it off. Check search from the host with `python -c "from ddgs import DDGS; print(DDGS().text('test', max_results=2))"`.
+
+## Free time (the "AI life" experiment)
+
+When nobody has talked to her for a while (`LIFE_IDLE_S`), every `LIFE_TICK_S` she may spend a short episode on something she feels like: **explore** (search and read), **build** (make something on the desk), **reflect** (journal, goals), **reach out** (say one thing to whoever is in the call) or **rest**. What she picks depends on three simple drives (energy, curiosity, social), so there is a reason behind each choice. Each episode uses a restricted toolset (web, desk, her journal; no Discord actions or DMs), is capped (`LIFE_MAX_STEPS`, `LIFE_EPISODES_PER_HOUR`), stops the instant someone talks to her, and ends with a first-person journal entry. Interests, goals and "things I want to tell you" carry into later conversations.
+
+Everything is in `theo_life.db` (SQLite: journal, interests, goals, episodes with chosen urge, tools used and mood). `/life export` gives it as JSON for analysis. Commands: `/life status|journal` (members), `/life pause|resume|speak|now|export` (admins). It is on by default; pause it with `/life pause` or `LIFE_ENABLED=false`.
 
 `/hud start|stop|clear` control the optional live embed in a text channel. Private memory tools are never shown on the HUD. A native Discord Activity (Embedded App SDK) is a possible future step.

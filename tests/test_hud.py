@@ -29,9 +29,10 @@ def test_bus_snapshot_and_events():
     kinds = []
     while not q.empty():
         kinds.append(q.get_nowait()["type"])
-    assert kinds == ["session", "state", "line", "panel"]
+    assert kinds == ["session", "state", "line", "window"]  # desk events reach everyone
     snap = bus.snapshot(1)["hud"]
-    assert snap["state"] == "thinking" and snap["transcript"][0]["text"] == "hello theo" and snap["panels"][0]["kind"] == "text"
+    assert snap["state"] == "thinking" and snap["transcript"][0]["text"] == "hello theo" 
+    assert bus.snapshot(1)["desk"][0]["kind"] == "text"  # unknown kinds fall back to text
     assert bus.snapshot()["guild"] in (1, 2)
 
 
@@ -47,7 +48,7 @@ def test_tool_results_are_filtered():
     bus.tool(1, "get_current_time", "It is noon")
     bus.tool(1, "recall", "Alex is in therapy")  # memory tools are never shown
     bus.tool(1, "roll_dice", "PERMISSION DENIED x")
-    assert [p["title"] for p in bus.snapshot(1)["hud"]["panels"]] == ["Time"]
+    assert [p["title"] for p in bus.snapshot(1)["desk"]] == ["Time"]
 
 
 def test_server_auth_origin_and_live_events():
@@ -101,9 +102,9 @@ def test_show_on_hud_tool_and_secret_refusal():
     ctx = ToolContext(guild=NS(id=1), bot=NS(hud=bus), level=Level.MEMBER, speaker=NS(display_name="A", name="a", roles=[]))
     reg = build_default_registry()
     out = run(reg.execute("show_on_hud", {"title": "Shopping", "body": "milk\neggs", "kind": "list", "clear_first": True}, ctx))
-    assert "on the HUD" in out and bus.snapshot(1)["hud"]["panels"][0]["body"] == "milk\neggs"
+    assert "on the screen" in out and bus.snapshot(1)["desk"][0]["body"] == "milk\neggs"
     assert "secret" in run(reg.execute("show_on_hud", {"title": "x", "body": "my password is hunter2"}, ctx))
-    assert len(bus.snapshot(1)["hud"]["panels"]) == 1
+    assert len(bus.snapshot(1)["desk"]) == 1
     assert "not running" in run(reg.execute("show_on_hud", {"title": "x", "body": "y"}, ToolContext(guild=NS(id=1), bot=NS(), level=Level.MEMBER)))
 
 
@@ -118,3 +119,68 @@ def test_session_publishes_only_what_was_addressed_to_theo(tmp_path):
     lines = [(l["who"], l["text"]) for l in bus._g(s.guild.id).transcript]
     assert lines == [("Alex", "Theo what time is it"), ("Theo", "It is noon.")]
     assert bus._g(s.guild.id).state == "listening" and bus._g(s.guild.id).stats["reply"].endswith("s")
+
+
+# ------------------------------------------------------------------ the desk
+
+def test_desk_updates_in_place_evicts_and_persists(tmp_path):
+    path = str(tmp_path / "desk.json")
+    bus = HudBus(path)
+    a = bus.window("text", "Notes", "one", key="n")
+    b = bus.window("text", "Notes", "two", key="n")
+    assert a["id"] == b["id"] and len(bus.desk.windows) == 1 and bus.desk.windows[a["id"]]["body"] == "two"
+    keep = bus.window("list", "Keep me", "x", pinned=True)
+    for i in range(30):
+        bus.window("text", f"w{i}", "x")
+    assert len(bus.desk.windows) == 14 and keep["id"] in bus.desk.windows  # pinned survives eviction
+    again = HudBus(path)  # restart
+    assert len(again.desk.windows) == 14 and again.window("text", "new", "x")["id"] > max(bus.desk.windows)
+    assert again.close_windows("keep me") == 1 and again.close_windows("all") == 13 and not again.desk.windows
+
+
+def test_chart_parsing_and_kind_limits():
+    from theo.hud.bus import parse_chart
+
+    assert parse_chart("Mon: 3\nTue = 5.5 kg\nnot data\nRate: 12%") == [
+        {"label": "Mon", "value": 3.0, "unit": ""}, {"label": "Tue", "value": 5.5, "unit": "kg"}, {"label": "Rate", "value": 12.0, "unit": "%"}]
+    bus = HudBus()
+    assert bus.window("chart", "C", "nothing to plot here")["kind"] == "text"
+    assert len(bus.window("html", "H", "x" * 90000)["body"]) == 40000
+    page = bus.window("page", "P", data={"url": "https://x.test", "blocks": []})
+    assert page["body"] == "" and page["data"]["url"] == "https://x.test"
+
+
+def test_desk_commands_from_the_page():
+    from theo.hud.server import handle_command
+
+    async def go():
+        bus = HudBus()
+        said, opened = [], []
+
+        async def on_say(t): said.append(t)
+
+        async def on_open(u): opened.append(u)
+
+        bus.on_say, bus.on_open = on_say, on_open
+        w = bus.window("text", "T", "x")
+        await handle_command(bus, {"type": "pin", "id": w["id"], "pinned": True})
+        assert bus.desk.windows[w["id"]]["pinned"] is True
+        await handle_command(bus, {"type": "say", "text": "hi"})
+        await handle_command(bus, {"type": "open", "url": "https://a.test"})
+        await handle_command(bus, {"type": "close", "id": "7; drop"})  # junk is ignored
+        await handle_command(bus, {"type": "close", "id": w["id"]})
+        await asyncio.sleep(0.01)
+        assert said == ["hi"] and opened == ["https://a.test"] and not bus.desk.windows
+
+    run(go())
+
+
+def test_mind_and_life_events_reach_every_viewer():
+    bus = HudBus()
+    q = bus.subscribe(7)  # a viewer of some server
+    bus.activity("reading about tides")
+    bus.life_event("read", "Read a page about tides")
+    got = [q.get_nowait() for _ in range(2)]
+    assert [e["type"] for e in got] == ["mind", "life"]
+    snap = bus.snapshot()
+    assert snap["mind"]["activity"] == "reading about tides" and snap["mind"]["feed"][0]["kind"] == "read"

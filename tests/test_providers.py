@@ -163,8 +163,9 @@ def test_router_falls_back_to_edge_and_cools_phonon_down(phonon):
     assert len(phonon.requests) == n  # cooled down; went straight to Edge
 
 
-def test_explicit_edge_voice_is_honoured(phonon):
-    r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="phonon,edge", tts_voice_override="en-GB-RyanNeural"))
+def test_saved_edge_voice_does_not_hijack_the_engine_order(phonon):
+    """Regression: a saved Edge voice used to force Edge for every sentence, so Phonon never spoke."""
+    r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="phonon,edge", tts_voice_override="en-US-AvaMultilingualNeural"))
     seen = []
 
     async def fake_edge(text, language=None, *, voice=None):
@@ -172,10 +173,67 @@ def test_explicit_edge_voice_is_honoured(phonon):
         return b"ID3mp3"
 
     r.edge.synthesize = fake_edge
-    asyncio.run(r.synthesize("hi", "en"))
-    assert not phonon.requests and r.last_engine == "edge"
-    r.cfg.tts_voice_override = "phonon:Zoey"
-    assert asyncio.run(r.synthesize("hi", "en")) == WAV
+    assert asyncio.run(r.synthesize("hi", "en")) == WAV and r.last_engine == "phonon"
+    assert phonon.requests[-1]["voice"] == "Zoey" and not seen
+    assert r.voice_for("en") == "phonon:Zoey"
+    # the saved Edge voice is still what Edge uses when it has to speak
+    assert r.edge.voice_for("en") == "en-US-AvaMultilingualNeural"
+
+
+def test_explicit_per_call_voices_are_honoured(phonon):
+    r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="phonon,edge", tts_voice_override=""))
+    seen = []
+
+    async def fake_edge(text, language=None, *, voice=None):
+        seen.append(voice)
+        return b"ID3mp3"
+
+    r.edge.synthesize = fake_edge
+    asyncio.run(r.synthesize("hi", "en", voice="en-GB-RyanNeural"))  # /tts test voice:... preview
+    assert not phonon.requests and r.last_engine == "edge" and seen == ["en-GB-RyanNeural"]
+    assert asyncio.run(r.synthesize("hi", "en", voice="phonon:Zoey")) == WAV
+
+
+def test_legacy_phonon_override_still_means_phonon_first(phonon):
+    r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="edge,phonon", tts_voice_override="phonon:Zoey"))
+    assert asyncio.run(r.synthesize("hi", "en")) == WAV and r.edge.voice_for("en") != "phonon:Zoey"
+
+
+def test_choosing_a_voice_also_chooses_its_engine(phonon, tmp_path):
+    from theo.settings import SettingsStore
+    from theo.voice.voices import VoiceCatalog, _slim
+    from tests.test_voices import RAW
+
+    cfg = cfg_for(phonon_base_url=phonon.url, tts_order="edge", tts_voice_override="phonon:Old")
+    cat = VoiceCatalog(tmp_path / "none.json")
+    cat.voices = [_slim(v) for v in RAW]
+    r = TTSRouter(cfg, cat)
+    r.phonon.probe()
+    store = SettingsStore(cfg, str(tmp_path / "s.json"))
+    assert r.choose(store, "zoey") == ("phonon", "Zoey")  # case-insensitive, canonical name
+    assert cfg.tts_order == "phonon,edge" and cfg.phonon_voice == "Zoey" and cfg.tts_voice_override == ""
+    assert r.choose(store, "en-AU-WilliamNeural") == ("edge", "en-AU-WilliamNeural")
+    assert cfg.tts_order == "edge,phonon" and cfg.tts_voice_override == "en-AU-WilliamNeural"
+    assert r.choose(store, "phonon:Zoey") == ("phonon", "Zoey") and cfg.tts_order == "phonon,edge"
+    assert r.choose(store, "no-such-voice") is None
+
+
+def test_explain_says_why_phonon_is_not_speaking(phonon):
+    r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="edge", tts_voice_override=""))
+    r.phonon.probe()
+    assert "/tts engine phonon,edge" in r.explain()
+    r.cfg.tts_order = "phonon,edge"
+    assert "next sentence: **phonon**" in r.explain()
+    off = TTSRouter(cfg_for(phonon_base_url="", tts_order="phonon,edge"))
+    assert "PHONON_BASE_URL" in off.explain()
+
+
+def test_wav_filters_follow_speed_and_volume():
+    from theo.voice.router import wav_filters
+
+    assert wav_filters(cfg_for(tts_rate="+0%", tts_volume="+0%")) == ""
+    assert wav_filters(cfg_for(tts_rate="+20%", tts_volume="-50%")) == "atempo=1.200,volume=0.50"
+    assert wav_filters(cfg_for(tts_rate="+500%", tts_volume="+0%")) == "atempo=2.000"
 
 
 def test_sniff_ext():

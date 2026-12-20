@@ -233,6 +233,8 @@ def register(registry: ToolRegistry) -> None:
             _audit(ctx, "send_dm", f"user:{target.id}", text)
             return out
 
+        if getattr(ctx.speaker, "id", None) == target.id:  # a message to yourself needs no second opinion
+            return await run()
         return prepare(ctx, f"send {target.display_name} a private message saying: {text}", run)
 
     # ---------------------------------------------------------- voice control

@@ -31,11 +31,19 @@ async def run_llm_turn(
     *,
     empty_reply: str,
     tangled_reply: str,
+    max_iterations: int | None = None,
+    max_tokens: int | None = None,
 ) -> str:
-    """Call the model, run requested tools, repeat until it answers in text."""
+    """Call the model, run requested tools, repeat until it answers in text.
+
+    ``max_tokens`` defaults to at least 1200 so a tool call carrying real content (a
+    desk note, a little HTML app) is not cut off half way; spoken answers stay short
+    because the prompt asks for that, not because of a hard cap.
+    """
     tools = registry.schemas()
-    for _iteration in range(cfg.nim_max_tool_iterations):
-        response = await asyncio.to_thread(nim.chat, history.messages, tools)
+    limit = max(cfg.nim_max_tokens, 1200) if max_tokens is None else max_tokens
+    for _iteration in range(max_iterations or cfg.nim_max_tool_iterations):
+        response = await asyncio.to_thread(nim.chat, history.messages, tools, max_tokens=limit)
         if response.reasoning:
             log.debug("model reasoning: %s", response.reasoning[:400])
         if response.tool_calls:

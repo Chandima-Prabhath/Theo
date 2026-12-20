@@ -41,6 +41,11 @@ class PhononTTS:
         return bool(self.cfg.phonon_base_url)
 
     @property
+    def voices(self) -> list[str]:
+        """Voice names the server reported at the last probe (empty until it has been reached)."""
+        return list(self._voices)
+
+    @property
     def base(self) -> str:
         b = self.cfg.phonon_base_url.rstrip("/")
         return b if b.endswith("/v1") else b + "/v1"
