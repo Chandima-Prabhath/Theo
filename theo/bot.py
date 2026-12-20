@@ -403,6 +403,7 @@ class TheoBot(commands.Bot):
             bot=self,
             session=session,
             level=level,
+            turn_id=message.id,
         )
         async with message.channel.typing():
             return await run_llm_turn(

@@ -104,6 +104,7 @@ class VoiceSession:
         self._leave_requested = False
         self._reset_requested = False
         self._interrupted = False
+        self._turn = 0
 
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._worker_task: asyncio.Task | None = None
@@ -413,6 +414,10 @@ class VoiceSession:
             persona_extra=self.cfg.persona_extra,
         )
 
+    def _next_turn(self) -> int:
+        self._turn += 1
+        return self._turn
+
     async def _run_turn(
         self, member, prompt: str, language: str | None, level: Level, addressing: Addressing
     ) -> str:
@@ -429,6 +434,7 @@ class VoiceSession:
             bot=self.bot,
             session=self,
             level=level,
+            turn_id=self._next_turn(),
         )
         reply = await run_llm_turn(
             self.cfg,

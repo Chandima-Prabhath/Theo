@@ -40,6 +40,7 @@ class ToolContext:
     bot: "TheoBot | None" = None
     session: "VoiceSession | None" = None
     level: Level = Level.GUEST  # access level of whoever is speaking
+    turn_id: int = 0  # increases with every turn; confirmations must come from a later one
 
 
 class ToolRegistry:
@@ -550,4 +551,7 @@ def build_default_registry() -> ToolRegistry:
             return "Memory is not available."
         return ctx.bot.memory.set_nickname(ctx.speaker, str(args.get("nickname") or ""))
 
+    from theo.llm import discord_tools  # imported here: it needs ToolRegistry from this module
+
+    discord_tools.register(registry)
     return registry
