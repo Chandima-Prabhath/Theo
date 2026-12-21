@@ -89,3 +89,43 @@ def test_router_clip_streams_phonon_and_retries_once(phonon):
 def test_plan_is_fixed_for_a_reply(phonon):
     r = TTSRouter(cfg_for(phonon_base_url=phonon.url, tts_order="phonon,edge", tts_voice_override=""))
     assert r.plan_reply("en") == ["phonon", "edge"]
+
+
+def test_phonon_requests_are_serialised():
+    """Phonon answers 429 when two requests overlap, so a second clip waits for the first."""
+    import asyncio
+    from types import SimpleNamespace
+    from theo.voice.phonon import AudioStream
+    from theo.voice.router import TTSRouter
+
+    r = TTSRouter.__new__(TTSRouter)
+    r._phonon_gate = asyncio.Lock()
+    r._down_until = {}
+    r._phonon_fails = 0
+    r.cfg = SimpleNamespace(phonon_timeout_s=1, llm_cooldown_s=5)
+    r._phonon_choice = lambda: "v"
+    active, peak, streams = [0], [0], []
+
+    def fake_stream(text, voice):
+        st = AudioStream()
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        streams.append(st)
+        st.push(b"RIFFxxxx")
+        return st
+
+    r.phonon = SimpleNamespace(stream=fake_stream)
+
+    async def main():
+        a = await r.start_clip("one", None, "phonon")
+        t = asyncio.ensure_future(r.start_clip("two", None, "phonon"))
+        await asyncio.sleep(0.1)
+        assert not t.done()  # gated while the first clip is still arriving
+        active[0] -= 1
+        streams[0].finish()
+        b = await asyncio.wait_for(t, 3)
+        streams[1].finish()
+        return a, b
+
+    asyncio.run(main())
+    assert peak[0] == 1

@@ -68,6 +68,7 @@ class TTSRouter:
     def __init__(self, cfg: Config, catalog: VoiceCatalog | None = None) -> None:
         self.cfg = cfg
         self.edge = EdgeTTS(cfg, catalog)
+        self._phonon_gate = asyncio.Lock()
         self.phonon = PhononTTS(cfg)
         self._down_until: dict[str, float] = {}
         self.last_engine: str | None = None
@@ -200,17 +201,50 @@ class TTSRouter:
         """
         if engine == "phonon":
             last: Exception | None = None
-            for _attempt in range(2):
-                stream = self.phonon.stream(text, self._phonon_choice())
-                ok = await asyncio.to_thread(stream.wait_first, self.cfg.phonon_timeout_s + 2)
-                if ok:
-                    self._phonon_fails = 0
-                    self._down_until.pop("phonon", None)
-                    self.last_engine, self.last_latency_s = "phonon", stream.first_byte_s
-                    return stream
-                stream.close()
-                last = stream.error or TimeoutError("no audio before the timeout")
-                log.warning("phonon chunk failed (%s)%s", last, "; retrying" if _attempt == 0 else "")
+            # The Phonon server handles ONE request at a time and answers 429 "server_busy"
+            # otherwise, so requests go through a gate that stays closed until the previous
+            # clip has been fully received (it is near-instant, so playback never waits long).
+            gate = self._phonon_gate
+            await gate.acquire()
+            released = False
+
+            def _release() -> None:
+                nonlocal released
+                if not released:
+                    released = True
+                    gate.release()
+
+            try:
+                busy_waits = 0
+                attempt = 0
+                while attempt < 2:
+                    stream = self.phonon.stream(text, self._phonon_choice())
+                    ok = await asyncio.to_thread(stream.wait_first, self.cfg.phonon_timeout_s + 2)
+                    if ok:
+                        self._phonon_fails = 0
+                        self._down_until.pop("phonon", None)
+                        self.last_engine, self.last_latency_s = "phonon", stream.first_byte_s
+
+                        async def _hold(st=stream):
+                            try:
+                                await asyncio.to_thread(st.wait_done, 60)
+                            finally:
+                                _release()
+
+                        asyncio.ensure_future(_hold())
+                        return stream
+                    stream.close()
+                    last = stream.error or TimeoutError("no audio before the timeout")
+                    if ("429" in str(last) or "busy" in str(last)) and busy_waits < 8:
+                        busy_waits += 1  # still finishing something else: wait, don't count a failure
+                        await asyncio.sleep(0.25 * busy_waits)
+                        continue
+                    attempt += 1
+                    log.warning("phonon chunk failed (%s)%s", last, "; retrying" if attempt < 2 else "")
+            except BaseException:
+                _release()
+                raise
+            _release()
             self._phonon_fails = getattr(self, "_phonon_fails", 0) + 1
             if self._phonon_fails >= 2:
                 self._down_until["phonon"] = time.monotonic() + self.cfg.llm_cooldown_s

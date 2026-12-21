@@ -68,7 +68,7 @@ def speakable(text: str) -> str:
     t = _RANGE.sub(" to ", t)
     for rx, rep in _WORDS:
         t = rx.sub(rep, t)
-    t = t.replace("—", ", ").replace("–", ", ").replace(" - ", ", ").replace("…", "...")
+    t = t.replace("—", ", ").replace("–", ", ").replace(" - ", ", ").replace("…", "...").replace(":,", ":").replace(",,", ",")
     # each remaining line is its own sentence; "a line without an ending" gets a full stop
     lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
     lines = [ln if re.search(r"[.!?:;,]$", ln) else ln + "." for ln in lines]

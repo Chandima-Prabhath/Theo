@@ -45,6 +45,7 @@ class AudioStream:
         self.closed_early = False
         self._t0 = time.monotonic()
         self._first = threading.Event()
+        self._fin = threading.Event()
 
     # producer side
     def push(self, data: bytes) -> None:
@@ -58,7 +59,12 @@ class AudioStream:
     def finish(self, error: Exception | None = None) -> None:
         self.error = error
         self._first.set()
+        self._fin.set()
         self._q.put(None)
+
+    def wait_done(self, timeout: float) -> bool:
+        """Block until the server has finished sending (or failed)."""
+        return self._fin.wait(timeout)
 
     def wait_first(self, timeout: float) -> bool:
         """Block until audio has started (True) or the stream failed/timed out before any (False)."""
