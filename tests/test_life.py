@@ -315,3 +315,73 @@ def test_she_starts_a_conversation_when_the_call_goes_quiet(tmp_path):
     life._last_start = -1e9
     sess._last_heard = _t.monotonic() - 100
     assert run(life.maybe_start_chat()) is None
+
+
+def test_starter_is_dropped_if_the_call_moves_on_while_it_is_written(tmp_path):
+    import time as _t
+    spoken = []
+
+    class Sess:
+        def __init__(self, nim):
+            self.nim = nim
+            self.history = ConversationHistory(10)
+            self.guild = NS(id=1)
+            self.channel = NS(members=[NS(bot=False, display_name="Chamlema", id=5)])
+            self._last_heard = _t.monotonic() - 100
+            self._last_playback_end = 0.0
+            self.voice = object()
+
+        def is_free(self):
+            return True
+
+        async def say_unprompted(self, text, language=None):
+            spoken.append(text)
+            return True
+
+    class SlowNim(FakeNim):
+        def __init__(self, sess_box, *r):
+            super().__init__(*r)
+            self.box = sess_box
+
+        def chat(self, messages, tools=None, **kw):
+            self.box[0].history.add("user", "[Chamlema]: what's on your mind?")  # they spoke meanwhile
+            return super().chat(messages, tools, **kw)
+
+    box = []
+    nim = SlowNim(box, NIMResponse(content="Tide pools are wild, honestly."))
+    bot = make_bot(tmp_path, nim)
+    bot.memory = NS(context_for=lambda *a, **k: "")
+    sess = Sess(nim)
+    box.append(sess)
+    bot.sessions = {1: sess}
+    assert run(bot.life.maybe_start_chat()) is None
+    assert not spoken
+
+
+def test_she_waits_longer_when_she_spoke_last(tmp_path):
+    import time as _t
+    spoken = []
+
+    class Sess:
+        def __init__(self):
+            self.history = ConversationHistory(10)
+            self.history.add("assistant", "Afternoon! How's it going?")
+            self.guild = NS(id=1)
+            self.channel = NS(members=[NS(bot=False, display_name="C", id=5)])
+            self._last_heard = _t.monotonic() - 50  # 50s: enough normally, not after she just spoke
+            self._last_playback_end = 0.0
+            self.voice = object()
+            self.nim = FakeNim(NIMResponse(content="Tide pools are wild."))
+
+        def is_free(self):
+            return True
+
+        async def say_unprompted(self, text, language=None):
+            spoken.append(text)
+            return True
+
+    bot = make_bot(tmp_path, FakeNim())
+    bot.memory = NS(context_for=lambda *a, **k: "")
+    bot.sessions = {1: Sess()}
+    assert run(bot.life.maybe_start_chat()) is None
+    assert not spoken

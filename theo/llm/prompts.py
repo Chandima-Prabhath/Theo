@@ -275,10 +275,16 @@ def starter_prompt(*, names: str, now: str, move: str, recent_chat: str = "", me
     return (
         IDENTITY + "\n\n" + SPEECH_STYLE.format(language="en") + "\n"
         f"The call has gone quiet and you feel like talking. People here: {names}. NOW: {now}.\n"
-        f"Start a conversation like a friend who has just thought of something. Your move this time: {move}.\n"
-        "Say ONE or TWO short spoken sentences (under 35 words), about one thing, with at most one question. Don't "
-        "greet them again, don't say you were waiting or that it's quiet, don't mention being an AI, don't "
-        "announce that you're starting a conversation, and don't invent a body or routine (no coffee, no sleep).\n"
+        f"You are speaking FIRST, out of the blue, like a friend who suddenly thinks of something. Nobody asked "
+        f"you anything, so this is NOT a reply to anyone. Your move this time: {move}.\n"
+        "Say ONE or TWO short spoken sentences (under 35 words), about one thing, with at most one question. "
+        "Start with the thing itself. Do NOT begin with a greeting (\"Hey\", \"Hi\", \"Hello\") or a reaction "
+        "(\"Oh\", \"Hmm\", \"Right\", \"Honestly\"), and don't say \"I was just thinking about\" or "
+        "\"I was wondering\"; don't say you were waiting or that it's quiet; don't mention being an AI; don't "
+        "announce that you're starting a conversation; don't invent a body or routine (no coffee, no sleep).\n"
+        "Good: \"Random question: if you could make me forget one kind of thing on purpose, what would it be?\" "
+        "or \"Tide pools are wild, some of the animals in there get covered in seawater twice a day and just shrug.\"\n"
+        "Bad: \"Hey. I was just thinking about that idea you mentioned.\" (greeting plus announcing a thought)\n"
         + (f"What was just said in the call:\n{recent_chat}\n" if recent_chat else "")
         + (f"{memory.strip()}\n" if memory else "")
         + (f"{inner.strip()}\n" if inner else "")

@@ -224,10 +224,23 @@ class LifeLoop:
         if heard > self._last_start:  # somebody has spoken since her last starter: they answered
             self._unanswered = 0
         spoke_ago = now - max(getattr(session, "_last_playback_end", 0.0), heard)
-        if not force and (spoke_ago < self.cfg.life_chat_quiet_s or now - self._last_start < self.chat_gap()):
+        msgs = [m for m in list(session.history._messages) if m.get("role") in ("user", "assistant")]
+        spoke_last = bool(msgs) and msgs[-1]["role"] == "assistant"
+        quiet = self.cfg.life_chat_quiet_s * (2.5 if spoke_last else 1.0)  # she just spoke: let them answer first
+        if not force and (spoke_ago < quiet or now - self._last_start < self.chat_gap()):
             return None
+        # note the moment before the (slow) model call; if anything happens meanwhile, drop the line
+        mark = (getattr(session, "_last_heard", 0.0), getattr(session.history, "_added", 0))
         text = await self._write_starter(session)
-        if not text or not await session.say_unprompted(text):
+        if not text:
+            return None
+        again = (getattr(session, "_last_heard", 0.0), getattr(session.history, "_added", 0))
+        if not force and (again != mark or not session.is_free()
+                          or time.monotonic() - max(getattr(session, "_last_playback_end", 0.0),
+                                                    getattr(session, "_last_heard", 0.0)) < self.cfg.life_chat_quiet_s):
+            log.info("dropped a conversation starter: the call moved on while it was being written")
+            return None
+        if not await session.say_unprompted(text):
             return None
         self._last_start = self._last_spoke = time.monotonic()
         self._unanswered += 1
@@ -267,7 +280,7 @@ class LifeLoop:
             names=", ".join(m.display_name for m in humans), now=clock.describe(self.cfg.timezone),
             move=move, recent_chat=chat, memory=memory,
             inner=f"You feel {self.drives.mood()}.", avoid=" | ".join(self._starters[-3:]), persona_extra=self.cfg.persona_extra)
-        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "(say it)"}]
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "(Nobody has spoken for a while. Say your opening line now; output only the line itself.)"}]
         try:
             resp = await asyncio.to_thread(session.nim.chat, messages, None, stream=False,
                                            temperature=0.9, max_tokens=110, attempts=1)
