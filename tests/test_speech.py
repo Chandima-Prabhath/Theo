@@ -129,3 +129,16 @@ def test_phonon_requests_are_serialised():
 
     asyncio.run(main())
     assert peak[0] == 1
+
+
+def test_voice_shape_drops_chatter_and_caps_length():
+    from theo.voice.spoken import voice_shape
+    r = ("What would you like to know? I'm happy to chat about whatever's on your mind. I could tell you a bit "
+         "about what I'm into lately. Or if you have something specific in mind, I'm all ears.")
+    out = voice_shape(r, "I'm doing fine")
+    assert "all ears" not in out and "happy to" not in out
+    long = " ".join(f"This is sentence number {i} about nothing much." for i in range(10))
+    assert len(voice_shape(long, "hi").split()) <= 60
+    assert len(voice_shape(long, "explain it to me").split()) > len(voice_shape(long, "hi").split())
+    assert voice_shape("Sure thing! It's done.", "") == "It's done."
+    assert voice_shape("Nope.", "") == "Nope."

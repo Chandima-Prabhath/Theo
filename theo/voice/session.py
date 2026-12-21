@@ -30,7 +30,7 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
 from theo.voice.chunking import split_for_speech
-from theo.voice.spoken import speakable
+from theo.voice.spoken import speakable, voice_shape
 from theo.voice.router import sniff_ext, wav_filters
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
@@ -432,6 +432,11 @@ class VoiceSession:
         if not reply:
             reply = "Mm, I did not have anything to add there."
         log.info("LLM reply (%.1fs): %r", time.monotonic() - t0, reply)
+        if not is_silent(reply):
+            shaped = voice_shape(reply, prompt)
+            if shaped != reply:
+                log.info("shaped for speech: %r", shaped)
+                reply = shaped
 
         if is_silent(reply):  # the model decided this was not meant for it
             log.info("staying silent: %r was not for me", text)

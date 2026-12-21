@@ -213,11 +213,12 @@ class LifeLoop:
         if goals:
             out += " Things you are working toward: " + "; ".join(goals) + "."
         if interests:
-            out += " Things you are into lately: " + ", ".join(interests) + "."
+            out += " Things you are into lately: " + ", ".join(interests[:3]) + "."
         recent = self.store.recent_journal(2)
         if recent:
             out += " From your journal: " + " | ".join(r["text"][:160] for r in recent)
-        out += " You can mention these naturally if it fits; never recite them."
+        out += (" This is background only. Do NOT bring up your interests, journal or goals on your own; "
+                "mention one only if they ask what you've been up to or it truly fits what they just said.")
         return out
 
     def greeting_inner(self) -> str:

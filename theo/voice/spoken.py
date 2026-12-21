@@ -77,3 +77,43 @@ def speakable(text: str) -> str:
     t = re.sub(r"\s+([,.!?;])", r"\1", t)
     t = re.sub(r"([,.!?;])(?:\s*[,.;])+", r"\1", t) if not "..." in t else t
     return re.sub(r"\s+", " ", t).strip()
+
+
+# ---------------------------------------------------------------------------
+# Spoken-reply shaping: models drift into customer-service chatter, so the reply is
+# trimmed in code as well as in the prompt.
+
+_SENT = re.compile(r"(?<=[.!?])[\"')\]]*\s+")
+_OPENER = re.compile(
+    r"^\s*(?:certainly|sure thing|sure|of course|absolutely|great question|good question|no problem)[,!.]\s+", re.I)
+_FILLER_SENT = re.compile(
+    r"\b(?:i'?m all ears|i'?m (?:always )?happy to|happy to help|here to help|feel free|let me know|"
+    r"how can i (?:help|assist)|what would you like|is there anything|anything else|anything specific|"
+    r"if you(?:'ve| have)? got (?:something|anything)|if you(?:'d| would) like me to|"
+    r"i can tell you (?:a bit|more) about)\b", re.I)
+_EXPLAIN = re.compile(
+    r"\b(explain|tell me (?:about|a|more)|story|why|how (?:do|does|did|can|to)|describe|walk me|"
+    r"what(?:'s| is) (?:the|a)|summar|list|steps?|history|difference)\b", re.I)
+
+
+def voice_shape(reply: str, user_text: str = "") -> str:
+    """Trim a reply to something a person would say: no stock openers or offers, short."""
+    text = (reply or "").strip()
+    if not text:
+        return text
+    text = _OPENER.sub("", text, count=1)
+    sentences = [x.strip() for x in _SENT.split(text) if x.strip()]
+    if len(sentences) <= 1:
+        return text
+    kept = [x for x in sentences if not _FILLER_SENT.search(x)] or sentences[:1]
+    longer = bool(_EXPLAIN.search(user_text or ""))
+    max_sent, max_words = (6, 110) if longer else (3, 55)
+    out, words = [], 0
+    for x in kept:
+        w = len(x.split())
+        if out and (len(out) >= max_sent or words + w > max_words):
+            break
+        out.append(x)
+        words += w
+    shaped = " ".join(out)
+    return shaped[:1].upper() + shaped[1:] if shaped else text
