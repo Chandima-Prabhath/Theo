@@ -12,6 +12,7 @@ interrupting utterance is processed when it completes.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import os
 import tempfile
@@ -30,7 +31,7 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
 from theo.voice.chunking import split_for_speech
-from theo.voice.spoken import speakable, voice_shape
+from theo.voice.spoken import opener_of, speakable, voice_shape
 from theo.voice.router import sniff_ext, wav_filters
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
@@ -113,6 +114,7 @@ class VoiceSession:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_playback_end = 0.0
         self._last_heard = time.monotonic()
+        self._openers: collections.deque = collections.deque(maxlen=4)
         self._speaking = False
         self.started_at = time.time()
 
@@ -433,7 +435,7 @@ class VoiceSession:
             reply = "Mm, I did not have anything to add there."
         log.info("LLM reply (%.1fs): %r", time.monotonic() - t0, reply)
         if not is_silent(reply):
-            shaped = voice_shape(reply, prompt)
+            shaped = voice_shape(reply, prompt, tuple(self._openers))
             if shaped != reply:
                 log.info("shaped for speech: %r", shaped)
                 reply = shaped
@@ -451,6 +453,7 @@ class VoiceSession:
             self.hud.line(self.guild.id, "Theo", reply, role="theo")
             self.hud.stats(self.guild.id, llm=getattr(self.nim, "active", None),
                            tts=getattr(self.tts, "last_engine", None), reply=f"{time.monotonic() - t0:.1f}s")
+        self._openers.append(opener_of(reply))
         self.unlock.unlock(member.id)  # only a real answer keeps the window open
         self.bot.memory.observe(member, self.guild, prompt, reply, self._human_members())
         self.state = SPEAKING
@@ -497,6 +500,7 @@ class VoiceSession:
             persona_extra=self.cfg.persona_extra,
             self_model=self._bot_text("self_model"),
             inner=self._bot_text("inner_life"),
+            avoid=", ".join(dict.fromkeys(o for o in self._openers if o)),
         )
 
     def _bot_text(self, name: str) -> str:

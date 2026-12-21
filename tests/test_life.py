@@ -268,3 +268,50 @@ def test_rest_is_silent(tmp_path):
     bot = make_bot(tmp_path, FakeNim())
     run(bot.life.live("rest"))
     assert bot.life.store.recent_journal() == [] and not bot.hud.feed and bot.life._ep_times == []
+
+
+def test_she_starts_a_conversation_when_the_call_goes_quiet(tmp_path):
+    import time as _t
+    spoken = []
+
+    class Sess:
+        def __init__(self, nim):
+            self.nim = nim
+            self.history = ConversationHistory(10)
+            self.guild = NS(id=1)
+            self.channel = NS(members=[NS(bot=False, display_name="Chamlema", id=5)])
+            self._last_heard = _t.monotonic() - 100
+            self._last_playback_end = 0.0
+
+        def is_free(self):
+            return True
+
+        async def say_unprompted(self, text, language=None):
+            spoken.append(text)
+            return True
+
+    nim = FakeNim(NIMResponse(content="Hey, how's that memory network idea coming along?"),
+                  NIMResponse(content="Hey, how's that memory network idea coming along?"))
+    bot = make_bot(tmp_path, nim, life_chat_quiet_s=35.0, life_chat_gap_s=150.0)
+    bot.memory = NS(context_for=lambda *a, **k: "")
+    sess = Sess(nim)
+    bot.sessions = {1: NS(voice=object(), **{})}
+    bot.sessions[1] = sess
+    sess.voice = object()
+    life = bot.life
+    assert run(life.maybe_start_chat()) is not None
+    assert spoken and "memory network" in spoken[0]
+    # too soon for another one, and an unanswered starter makes her wait longer
+    assert run(life.maybe_start_chat()) is None
+    assert life.chat_gap() == 300.0
+    # someone answering resets the back-off
+    sess._last_heard = _t.monotonic()
+    life._last_start -= 1000
+    sess._last_heard = _t.monotonic() - 40
+    life._last_start = _t.monotonic() - 500
+    run(life.maybe_start_chat())
+    assert life._unanswered <= 2
+    # a repeat of the same line is refused
+    life._last_start = -1e9
+    sess._last_heard = _t.monotonic() - 100
+    assert run(life.maybe_start_chat()) is None

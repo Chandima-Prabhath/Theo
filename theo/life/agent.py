@@ -145,6 +145,10 @@ class LifeLoop:
         self._ep_times: list[float] = []
         self._ep: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
+        self._chat_task: asyncio.Task | None = None
+        self._starters: list[str] = []  # what she said unprompted lately
+        self._last_start = -1e9
+        self._unanswered = 0  # starters in a row that nobody answered
         self.rng = random.Random()
 
     # ---------------------------------------------------------------- lifecycle
@@ -152,10 +156,12 @@ class LifeLoop:
     def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="theo-life")
+        if self._chat_task is None:
+            self._chat_task = asyncio.create_task(self._chat_loop(), name="theo-chat")
         self.publish()
 
     async def stop(self) -> None:
-        for t in (self._ep, self._task):
+        for t in (self._ep, self._task, self._chat_task):
             if t is not None:
                 t.cancel()
         self.store.set("drives", self.drives.dump())
@@ -181,6 +187,82 @@ class LifeLoop:
                 raise
             except Exception:  # noqa: BLE001 - her free time must never take the bot down
                 log.exception("life step failed")
+
+    # ------------------------------------------------------- starting conversations
+
+    async def _chat_loop(self) -> None:
+        """Every few seconds: is this a good moment to say something to the people in the call?"""
+        await asyncio.sleep(20)
+        while True:
+            await asyncio.sleep(8)
+            try:
+                await self.maybe_start_chat()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("conversation starter failed")
+
+    def chat_gap(self) -> float:
+        """How long she waits between starters: longer each time nobody answers (up to 30 min)."""
+        return min(1800.0, float(self.cfg.life_chat_gap_s) * (2 ** min(self._unanswered, 4)))
+
+    async def maybe_start_chat(self, force: bool = False) -> str | None:
+        if not force and not (self.enabled and self.cfg.life_may_speak):
+            return None
+        session = self._audience()
+        if session is None or not session.is_free():
+            return None
+        now = time.monotonic()
+        heard = getattr(session, "_last_heard", 0.0)
+        if heard > self._last_start:  # somebody has spoken since her last starter: they answered
+            self._unanswered = 0
+        spoke_ago = now - max(getattr(session, "_last_playback_end", 0.0), heard)
+        if not force and (spoke_ago < self.cfg.life_chat_quiet_s or now - self._last_start < self.chat_gap()):
+            return None
+        text = await self._write_starter(session)
+        if not text or not await session.say_unprompted(text):
+            return None
+        self._last_start = self._last_spoke = time.monotonic()
+        self._unanswered += 1
+        self._starters = (self._starters + [text])[-6:]
+        self.drives.social = max(0.0, self.drives.social - 0.25)
+        self.store.add_episode("reach_out", [], text[:200], 0.0, True, self.drives.mood())
+        hud = getattr(self.bot, "hud", None)
+        if hud is not None:
+            hud.debug("life", "started a conversation", text=text, unanswered=self._unanswered)
+        return text
+
+    async def _write_starter(self, session) -> str:
+        try:
+            humans = [m for m in session.channel.members if not m.bot]
+        except Exception:  # noqa: BLE001
+            humans = []
+        if not humans:
+            return ""
+        from theo.voice.spoken import voice_shape
+        from theo import clock
+
+        msgs = [m for m in list(session.history._messages) if m.get("role") in ("user", "assistant")][-6:]
+        chat = "\n".join(f"{'Theo' if m['role'] == 'assistant' else 'Them'}: {str(m.get('content'))[:160]}" for m in msgs)
+        try:
+            memory = self.bot.memory.context_for(humans[0], session.guild, humans, "", private_ok=len(humans) <= 1)
+        except Exception:  # noqa: BLE001
+            memory = ""
+        prompt = prompts.starter_prompt(
+            names=", ".join(m.display_name for m in humans), now=clock.describe(self.cfg.timezone),
+            move=self.rng.choice(prompts.STARTER_MOVES), recent_chat=chat, memory=memory,
+            inner=self.inner_block(), avoid=" | ".join(self._starters[-3:]), persona_extra=self.cfg.persona_extra)
+        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "(say it)"}]
+        try:
+            resp = await asyncio.to_thread(session.nim.chat, messages, None, stream=False,
+                                           temperature=0.9, max_tokens=110, attempts=1)
+        except Exception:  # noqa: BLE001
+            log.warning("could not write a conversation starter", exc_info=True)
+            return ""
+        text = voice_shape((resp.text or "").strip(), "")
+        if not text or "<silent" in text.lower() or any(similar(text, o) >= 0.55 for o in self._starters):
+            return ""
+        return text
 
     # -------------------------------------------------------------------- state
 

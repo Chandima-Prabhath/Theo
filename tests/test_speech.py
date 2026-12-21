@@ -142,3 +142,11 @@ def test_voice_shape_drops_chatter_and_caps_length():
     assert len(voice_shape(long, "explain it to me").split()) > len(voice_shape(long, "hi").split())
     assert voice_shape("Sure thing! It's done.", "") == "It's done."
     assert voice_shape("Nope.", "") == "Nope."
+
+
+def test_voice_shape_finishes_thoughts_and_drops_repeated_openers():
+    from theo.voice.spoken import opener_of, voice_shape
+    assert voice_shape("Point taken. If nobody talked to me, I'd just be...") == "Point taken."
+    assert voice_shape("Honestly? It's a cool idea. Really.", "", ("honestly",)).startswith("It's a cool")
+    assert voice_shape("Honestly? It's a cool idea. Really.", "", ()).startswith("Honestly")
+    assert opener_of("Honestly? yes") == "honestly"

@@ -96,15 +96,37 @@ _EXPLAIN = re.compile(
     r"what(?:'s| is) (?:the|a)|summar|list|steps?|history|difference)\b", re.I)
 
 
-def voice_shape(reply: str, user_text: str = "") -> str:
+_TIC = re.compile(r"^\s*(honestly|look|heh|ha|well|right|so|fair enough|oh)\b[,.?!:;\-\u2014 ]+", re.I)
+
+
+def opener_of(text: str) -> str:
+    """First word or two of a reply, lower-cased, used to notice repeated habits."""
+    m = re.match(r"\s*([A-Za-z']+(?:\s+[A-Za-z']+)?)", text or "")
+    return m.group(1).lower() if m else ""
+
+
+def voice_shape(reply: str, user_text: str = "", recent_openers: tuple = ()) -> str:
     """Trim a reply to something a person would say: no stock openers or offers, short."""
     text = (reply or "").strip()
     if not text:
         return text
     text = _OPENER.sub("", text, count=1)
+    m = _TIC.match(text)
+    if m and any(o.split()[0] == m.group(1).lower().split()[0] for o in recent_openers if o) and len(text) > m.end() + 8:
+        text = text[m.end():]  # same pet opener as a recent reply: drop it
     sentences = [x.strip() for x in _SENT.split(text) if x.strip()]
+    # a thought that trails off ("I'd just be...") or was cut off is dropped when there is more; else tidied
+    def _dangling(x: str) -> bool:
+        return x.endswith(("...", "\u2026")) or not re.search(r"[.!?][\"')\]]*$", x)
+    while len(sentences) > 1 and _dangling(sentences[-1]):
+        sentences.pop()
     if len(sentences) <= 1:
-        return text
+        one = sentences[0] if sentences else text
+        if _dangling(one):
+            q = one.rstrip().endswith("?")
+            one = one.rstrip(" .\u2026")
+            one = one[:1].upper() + one[1:] + ("?" if q else ".")
+        return one
     kept = [x for x in sentences if not _FILLER_SENT.search(x)] or sentences[:1]
     longer = bool(_EXPLAIN.search(user_text or ""))
     max_sent, max_words = (6, 110) if longer else (3, 55)
