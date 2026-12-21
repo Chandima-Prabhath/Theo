@@ -54,8 +54,10 @@ class FailoverLLM:
             client = self.providers[name]
             has_next = i + 1 < len(sequence)
             call_kw = dict(kw)
-            if has_next:
-                call_kw.setdefault("attempts", 1)  # fail over quickly instead of retrying
+            if has_next and name != names[0]:
+                # fail over quickly past a middle provider; but the preferred one gets its normal retry,
+                # because a one-off 502 from it is far better than answering with a tiny local model
+                call_kw.setdefault("attempts", 1)
             try:
                 response = client.chat(messages, tools, **call_kw)
             except Exception as exc:  # noqa: BLE001 - any failure means "try the next one"
@@ -72,6 +74,7 @@ class FailoverLLM:
             if self.active != name:
                 log.info("LLM provider in use: %s (model %s)", name, client.model)
             self.active = name
+            self.last_model = client.model
             return response
         raise NIMError("all LLM providers failed: " + " | ".join(errors))
 

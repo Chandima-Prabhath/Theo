@@ -77,4 +77,4 @@ channel, observed by a human.
 - [ ] Speaker-change detection inside one long utterance (VAD merges overlapping talkers)
 
 ## M8 — Memory, personality, Discord actions, HUD (done)
-Memory with relationships, guarded Discord action tools, HUD page. Next: internet-search tool feeding the HUD, Discord Activity wrapper, Ollama embeddings, per-user voice preferences.
+Memory with relationships, guarded Discord action tools, HUD page. Done in 0.3: internet search, desk HUD, free-time loop. Next: Discord Activity wrapper, better local tool-capable fallback model, Ollama embeddings, per-user voice preferences.

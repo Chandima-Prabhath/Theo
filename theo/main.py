@@ -85,14 +85,14 @@ def main() -> None:
         sys.exit(2)
 
     log.info(
-        "Theo %s starting | model=%s stt=moonshine/%s(%s) tts=%s",
+        "Theo %s starting | model=%s stt=moonshine/%s(%s)",
         __import__("theo").__version__,
         cfg.nim_model,
         cfg.stt_model,
         cfg.stt_language,
-        cfg.tts_default_voice,
     )
     bot = TheoBot(cfg)
+    log.info("tts engines: %s", bot.tts.status_line())  # after saved settings were applied
     try:
         bot.run(cfg.discord_token, log_handler=None)
     except discord.LoginFailure:

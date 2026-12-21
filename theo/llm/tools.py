@@ -6,7 +6,9 @@ it is then automatically advertised to the LLM and executed with a
 """
 from __future__ import annotations
 
+import json
 import logging
+import time
 import random
 import re
 from dataclasses import dataclass, field
@@ -66,6 +68,14 @@ class ToolRegistry:
 
         return decorator
 
+    def subset(self, names) -> "ToolRegistry":
+        """A new registry holding only ``names`` (used for Theo's free-time episodes)."""
+        sub = ToolRegistry()
+        for n in names:
+            if n in self._tools:
+                sub._tools[n] = self._tools[n]
+        return sub
+
     def schemas(self) -> list[dict]:
         return [schema for schema, _, _ in self._tools.values()]
 
@@ -89,16 +99,29 @@ class ToolRegistry:
                 f"is '{ctx.level.label}'. Tell them politely; a server admin can grant a role "
                 "access with /access."
             )
+        hud = getattr(ctx.bot, "hud", None)
+        t0 = time.monotonic()
         try:
             result = await fn(ctx, arguments or {})
             log.info("tool %s(%s) -> %s", name, arguments, (result or "")[:150])
-            hud = getattr(ctx.bot, "hud", None)
-            if hud is not None and ctx.guild is not None:
-                hud.tool(ctx.guild.id, name, result)
+            if hud is not None:
+                hud.tool(getattr(ctx.guild, "id", None), name, result)
+                _debug_tool(hud, name, arguments, result, time.monotonic() - t0, ctx, ok=True)
             return result
         except Exception as exc:  # noqa: BLE001 - tools must not crash a turn
             log.exception("tool %s failed", name)
+            if hud is not None:
+                _debug_tool(hud, name, arguments, f"{exc.__class__.__name__}: {exc}", time.monotonic() - t0, ctx, ok=False)
             return f"ERROR: tool '{name}' failed: {exc}"
+
+
+def _debug_tool(hud, name: str, arguments: dict, result: str, seconds: float, ctx: "ToolContext", ok: bool) -> None:
+    try:
+        who = getattr(ctx.speaker, "display_name", None) or ("free time" if ctx.turn_id == -1 else "?")
+        hud.debug("tool" if ok else "error", name, args=json.dumps(arguments or {}, default=str)[:1500],
+                  result=str(result or "")[:2000], seconds=round(seconds, 2), who=who)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def build_default_registry() -> ToolRegistry:
@@ -245,8 +268,13 @@ def build_default_registry() -> ToolRegistry:
     )
     async def list_voices(ctx: ToolContext, args: dict) -> str:
         catalog = ctx.bot.voices if ctx.bot else None
+        tts = getattr(ctx.bot, "tts", None)
+        phonon = list(getattr(getattr(tts, "phonon", None), "voices", []) or [])
+        local = ""
+        if phonon and not (args.get("gender") or args.get("country")):
+            local = f"Fast local (Phonon) voices: {', '.join(phonon[:30])}. "
         if catalog is None or not len(catalog):
-            return "The voice list is not available right now."
+            return local + "The Edge voice list is not available right now." if local else "The voice list is not available right now."
         found = catalog.search(
             gender=str(args.get("gender") or ""),
             language=str(args.get("language") or ""),
@@ -260,7 +288,7 @@ def build_default_registry() -> ToolRegistry:
                 + ". Try fewer filters."
             )
         shown = ", ".join(f"{v['name']} ({v['gender'].lower()}, {v['country']})" for v in found[:6])
-        return f"{len(found)} matching voices. First ones: {shown}."
+        return f"{local}{len(found)} matching voices (Edge). First ones: {shown}."
 
     @registry.register(
         {
@@ -268,7 +296,8 @@ def build_default_registry() -> ToolRegistry:
             "function": {
                 "name": "change_voice",
                 "description": (
-                    "Change Theo's speaking voice. Give an exact voice name, OR describe it "
+                    "Change Theo's speaking voice. Give an exact voice name (a fast local Phonon voice like "
+                    "Zoey, or an Edge voice like en-GB-RyanNeural), OR describe it "
                     "with gender / language / country (e.g. a male Australian English voice). "
                     "The new voice is used from the very next sentence, including your reply."
                 ),
@@ -292,9 +321,13 @@ def build_default_registry() -> ToolRegistry:
     )
     async def change_voice(ctx: ToolContext, args: dict) -> str:
         bot = ctx.bot
+        tts = getattr(bot, "tts", None)
+        name = str(args.get("voice") or "").strip()
+        if name and tts is not None and (hit := tts.find_voice(name)) and hit[0] == "phonon":
+            tts.choose(bot.settings, hit[1])
+            return f"Voice changed to {hit[1]} (fast local Phonon voice)."
         if bot is None or not len(bot.voices):
             return "The voice list is not available right now."
-        name = str(args.get("voice") or "").strip()
         if name:
             chosen = bot.voices.get(name)
             if chosen is None:
@@ -318,7 +351,10 @@ def build_default_registry() -> ToolRegistry:
         except (TypeError, ValueError):
             pick = 1
         chosen = matches[min(pick, len(matches)) - 1]
-        bot.settings.set(tts_voice_override=chosen["name"])
+        if tts is not None:
+            tts.choose(bot.settings, chosen["name"])  # also makes Edge the first engine
+        else:
+            bot.settings.set(tts_voice_override=chosen["name"])
         extra = f" ({len(matches) - 1} other matches; ask for the next one if you want)." if len(matches) > 1 else "."
         return (
             f"Voice changed to {chosen['name']} ({chosen['gender'].lower()}, "
@@ -331,8 +367,8 @@ def build_default_registry() -> ToolRegistry:
             "function": {
                 "name": "set_voice_style",
                 "description": (
-                    "Adjust how Theo's voice sounds: speed, pitch and volume. Any may be omitted. "
-                    "Set reset=true to restore the defaults."
+                    "Adjust how Theo's voice sounds: speed, pitch and volume. Any may be omitted "
+                    "(pitch only works on Edge voices). Set reset=true to restore the defaults."
                 ),
                 "parameters": {
                     "type": "object",
@@ -564,17 +600,21 @@ def build_default_registry() -> ToolRegistry:
             "function": {
                 "name": "show_on_hud",
                 "description": (
-                    "Put something on the HUD screen that people in the call can see, e.g. a list, a result or notes "
-                    "('show that on screen'). Anyone watching can read it: never put private or sensitive "
-                    "information there. Keep the body short."
+                    "Put something on the screen (the desk) for people to see: notes, a list, code, a number, a chart, "
+                    "or a small web app. Use it whenever showing beats saying (lists, results, comparisons, drawings). "
+                    "kind: text, list (one item per line), code, metric (one big number), chart ('label: number' lines), "
+                    "html (a complete tiny web page that runs on the screen: games, visualisations, toys; it cannot use "
+                    "the network). Give the same key to update a window in place instead of opening a new one. "
+                    "Never put passwords or tokens on it."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "title": {"type": "string"},
-                        "body": {"type": "string", "description": "Plain text; use new lines for lists"},
-                        "kind": {"type": "string", "enum": ["text", "list", "code", "metric"]},
-                        "clear_first": {"type": "boolean", "description": "Remove the other panels first"},
+                        "body": {"type": "string", "description": "The content (for html: the full page source)"},
+                        "kind": {"type": "string", "enum": ["text", "list", "code", "metric", "chart", "html"]},
+                        "key": {"type": "string", "description": "Reuse a key to replace that window"},
+                        "clear_first": {"type": "boolean", "description": "Close the other windows first"},
                     },
                     "required": ["title", "body"],
                 },
@@ -584,19 +624,28 @@ def build_default_registry() -> ToolRegistry:
     )
     async def show_on_hud(ctx: ToolContext, args: dict) -> str:
         hud = getattr(ctx.bot, "hud", None)
-        if hud is None or ctx.guild is None:
-            return "The HUD is not running."
+        if hud is None:
+            return "The screen is not running."
         from theo.memory import safety
 
         body = str(args.get("body") or "")
+        if not body.strip():
+            return "There was nothing to show (the content came through empty)."
         if safety.contains_secret(body):
             return "That looks like a secret, so I won't put it on screen."
         if args.get("clear_first"):
-            hud.clear_panels(ctx.guild.id)
-        hud.panel(ctx.guild.id, str(args.get("title") or "Note"), body, str(args.get("kind") or "text"))
-        return "It's on the HUD now."
+            hud.close_windows("all")
+        kind = str(args.get("kind") or "text")
+        win = hud.window(kind, str(args.get("title") or "Note"), body, key=str(args.get("key") or "")[:40])
+        note = " (it was not chartable, so it is plain text)" if kind == "chart" and win["kind"] == "text" else ""
+        return "It's on the screen now." + note
 
-    from theo.llm import discord_tools  # imported here: it needs ToolRegistry from this module
+    from theo.life import tools as life_tools
+    from theo.llm import hud_tools
+    from theo.llm import discord_tools, web_tools  # imported here: they need ToolRegistry from this module
 
+    web_tools.register(registry)
+    life_tools.register(registry)
+    hud_tools.register(registry)
     discord_tools.register(registry)
     return registry

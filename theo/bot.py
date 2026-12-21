@@ -31,6 +31,7 @@ from theo.settings import SettingsStore
 from theo import clock
 from theo.llm import prompts
 from theo.llm.failover import FailoverLLM
+from theo.hud.auth import HudAuth, Principal
 from theo.hud.bus import HudBus
 from theo.hud.server import HudServer
 from theo.hud.texthud import TextHud
@@ -38,6 +39,9 @@ from theo.memory.manager import MemoryManager
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry, build_default_registry
+from theo.life import LifeLoop
+from theo.web import WebClient, WebError
+from urllib.parse import urlparse
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
 from theo.voice.router import TTSRouter
@@ -62,7 +66,12 @@ class TheoBot(commands.Bot):
         self._prepared = False
         self.nim = FailoverLLM(cfg)
         self.memory = MemoryManager(cfg, self.nim)
-        self.hud = HudBus()
+        self.hud = HudBus(cfg.desk_path)
+        self.web = WebClient(cfg) if cfg.web_enabled else None
+        self.hud_auth = HudAuth(legacy_token=cfg.hud_viewer_token)
+        self.hud.on_say = self.hud_say
+        self.hud.on_open = self.hud_open
+        self.hud.on_admin = self.hud_admin
         self.text_hud = TextHud(self.hud)
         self.hud_server: HudServer | None = None
         self.stt = MoonshineSTT(cfg)
@@ -70,7 +79,8 @@ class TheoBot(commands.Bot):
         self.tts = TTSRouter(cfg, self.voices)
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
-        self.text_histories: dict[int, ConversationHistory] = {}
+        self.text_histories: dict = {}
+        self.life: LifeLoop | None = None
 
     # -------------------------------------------------------------- lifecycle
 
@@ -179,9 +189,7 @@ class TheoBot(commands.Bot):
     async def _start_hud(self) -> None:
         if not self.cfg.hud_enabled:
             return
-        if not self.cfg.hud_token:  # generated once, then kept in settings.json
-            self.settings.set(hud_token=secrets.token_urlsafe(24))
-        self.hud_server = HudServer(self.hud, self.cfg.hud_host, self.cfg.hud_port, self.cfg.hud_token)
+        self.hud_server = HudServer(self.hud, self.cfg.hud_host, self.cfg.hud_port, self.hud_auth)
         try:
             await self.hud_server.start()
         except OSError as exc:
@@ -189,14 +197,36 @@ class TheoBot(commands.Bot):
             self.hud_server = None
             return
         if self.cfg.hud_host not in ("127.0.0.1", "localhost", "::1"):
-            log.warning("HUD is reachable from the network (%s). Put it behind HTTPS (a reverse proxy) "
-                        "because the token travels in the link.", self.cfg.hud_host)
+            log.warning("HUD is reachable from the network (%s). Put it behind HTTPS (a reverse proxy): "
+                        "the session cookie and the passport travel over it.", self.cfg.hud_host)
+        self._install_debug_log()
 
-    def hud_link(self, guild_id: int | None = None) -> str:
+    def hud_link(self, member, guild_id: int | None = None) -> str:
+        """A one-time login link for ONE Discord user (valid for two minutes, works once)."""
+        level = self.access.level_of(member, getattr(member, "guild", None) or self.get_guild(guild_id or 0))
+        who = Principal(user_id=member.id, name=getattr(member, "display_name", None) or member.name, level=int(level),
+                        level_label=level.label, guild_id=guild_id, is_admin=level >= Level.ADMIN)
         base = self.cfg.hud_public_url or f"http://{'localhost' if self.cfg.hud_host in ('0.0.0.0', '::') else self.cfg.hud_host}:{self.cfg.hud_port}"
-        return f"{base}/?token={self.cfg.hud_token}" + (f"&guild={guild_id}" if guild_id else "")
+        return f"{base}/login?p={self.hud_auth.mint(who)}"
+
+    def _install_debug_log(self) -> None:
+        """Mirror warnings/info from our own loggers into the admin console."""
+        bus = self.hud
+
+        class _H(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    bus.debug("log", record.getMessage()[:300], level=record.levelname, logger=record.name)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        h = _H(level=logging.INFO)
+        h.addFilter(lambda r: r.name.startswith("theo"))
+        logging.getLogger("theo").addHandler(h)
 
     async def close(self) -> None:
+        if self.life is not None:
+            await self.life.stop()
         if self.hud_server is not None:
             await self.hud_server.stop()
         try:
@@ -214,6 +244,9 @@ class TheoBot(commands.Bot):
         if self.tts.phonon.enabled:
             note = await self.tts.probe()
             (log.info if note.startswith("ready") else log.warning)("phonon tts: %s", note)
+            if note.startswith("ready") and self.tts._plan(self.cfg.stt_language, None)[0] != "phonon":
+                log.warning("phonon is running but will NOT speak:\n%s", self.tts.explain())
+        log.info("tts: %s", self.tts.status_line())
         if "ollama" in self.cfg.providers:
             note = await asyncio.to_thread(self.nim.providers["ollama"].probe)
             (log.info if note.startswith("ready") else log.warning)("ollama: %s", note)
@@ -221,6 +254,7 @@ class TheoBot(commands.Bot):
             self._prepared = True
             self.memory.start()
             await self._start_hud()
+            self._start_life()
             log.info("memory: %s", self.memory.store.stats() if self.cfg.memory_enabled else "disabled")
             await self._prepare_all()
         log.info(
@@ -229,6 +263,142 @@ class TheoBot(commands.Bot):
             ", ".join(self.cfg.wake_words),
             self.cfg.unlock_seconds,
         )
+
+
+    # ------------------------------------------------------------- her own life
+
+    def _start_life(self) -> None:
+        try:
+            self.life = LifeLoop(self)
+        except Exception:  # noqa: BLE001 - a broken life database must not stop the bot
+            log.exception("could not start her free-time loop")
+            return
+        self.life.start()
+        log.info("free time: %s", self.life.status())
+
+    def self_model(self) -> str:
+        """True facts about how Theo is built right now, so she can answer questions about herself."""
+        c = self.cfg
+        llm = ", ".join(self.nim.order()) or "none"
+        tools = ", ".join(self.registry.names())
+        return (
+            f"- You are Theo, an AI running as a Discord bot. Your main language model is {c.nim_model} "
+            f"(providers in order: {llm}; a smaller local fallback takes over if the main one fails).\n"
+            f"- You hear with {c.stt_model} speech recognition; Discord does the voice activity detection.\n"
+            f"- You speak with: {self.tts.status_line()}.\n"
+            f"- You have a screen (the HUD, a desk of windows people can see) and "
+            f"{'free internet search and page reading' if self.web else 'no internet right now'}.\n"
+            f"- You remember people across conversations (memory {'on' if c.memory_enabled else 'off'}).\n"
+            f"- When nobody is talking to you, you have free time of your own "
+            f"({'on' if self.life and self.life.enabled else 'off'}), with a journal.\n"
+            f"- Your tools: {tools}."
+        )
+
+    def inner_life(self, context: str = "") -> str:
+        return self.life.inner_block(context) if self.life else ""
+
+    def greeting_inner(self) -> str:
+        return self.life.greeting_inner() if self.life else ""
+
+    # ----------------------------------------------------------- HUD input
+
+    def _hud_member(self, who):
+        """The Discord member behind a logged-in HUD session (None if they are not in a server we share)."""
+        if who is None or not who.user_id:
+            return None, None
+        guilds = [self.get_guild(who.guild_id)] if who.guild_id else list(self.guilds)
+        for guild in filter(None, guilds):
+            m = guild.get_member(who.user_id)
+            if m is not None:
+                return m, guild
+        return None, None
+
+    async def hud_say(self, text: str, who: Principal | None = None) -> None:
+        """A line typed (or a button pressed) on the HUD, from a logged-in Discord user, at their own access level."""
+        text = (text or "").strip()[:500]
+        if not text:
+            return
+        member, guild = self._hud_member(who)
+        if member is None:
+            gid = who.guild_id if who and who.guild_id else (self.guilds[0].id if self.guilds else 0)
+            self.hud.line(gid, "Theo", "I can't match this screen to a Discord member in a server I'm in, "
+                          "so I can't take instructions from it. Open it with /hud link.", role="theo")
+            return
+        if self.life is not None:
+            self.life.touch()
+        session = self.sessions.get(guild.id)
+        if session is not None and getattr(session, "voice", None) is not None:
+            session.inject_text(member, text)  # same path as speech; it shows the line itself
+            return
+        self.hud.line(guild.id, member.display_name, text, role="user")
+        self.hud.debug("stt", "typed on the HUD", who=member.display_name, text=text)
+        try:
+            reply = await self._run_hud_turn(member, guild, text)
+        except Exception:  # noqa: BLE001
+            log.exception("HUD turn failed")
+            reply = "Something went wrong on my side. Try again in a moment."
+        self.hud.line(guild.id, "Theo", reply or "...", role="theo")
+        self.memory.observe(member, guild, text, reply or "", [member])
+
+    async def _run_hud_turn(self, member, guild, text: str) -> str:
+        history = self.text_histories.setdefault(f"hud{guild.id}", ConversationHistory(self.cfg.history_max_messages))
+        level = self.access.level_of(member, guild)  # the session is tied to this real person
+        history.set_system(prompts.text_prompt(
+            speaker=member.display_name, username=member.name, level=level.label,
+            now=clock.describe(self.cfg.timezone),
+            memory=self.memory.context_for(member, guild, [member], text, private_ok=False),
+            mood=prompts.mood_line(clock.now(self.cfg.timezone)), persona_extra=self.cfg.persona_extra,
+            self_model=self.self_model(), inner=self.inner_life(), hud=True,
+        ))
+        history.add("user", f"[{member.display_name}]: {text}")
+        ctx = ToolContext(guild=guild, voice_members=[member], speaker=member, bot_user=self.user,
+                          bot=self, level=level, turn_id=int(asyncio.get_running_loop().time() * 1000))
+        return await run_llm_turn(self.cfg, self.nim, self.registry, history, ctx,
+                                  empty_reply="I came up blank on that one. Could you rephrase?",
+                                  tangled_reply="Sorry, I got tangled up with my tools on that one.")
+
+    async def hud_admin(self, action: str, who: Principal | None = None) -> None:
+        """Admin buttons in the HUD's debug console. The server already checked the session is an admin."""
+        log.info("HUD admin action %s by %s", action, getattr(who, "name", "?"))
+        if action == "life_pause":
+            self.settings.set(life_enabled=False)
+            if self.life:
+                self.life.touch()
+                self.life.publish()
+        elif action == "life_resume":
+            self.settings.set(life_enabled=True)
+            if self.life:
+                self.life.paused = False
+                self.life.publish()
+        elif action == "life_now" and self.life:
+            await self.life.step(force=True)
+        elif action == "clear_desk":
+            self.hud.close_windows("all")
+        elif action == "reset_chat":
+            self.text_histories.clear()
+            for s in self.sessions.values():
+                s.request_reset()
+        elif action == "reload_tts":
+            note = await self.tts.probe()
+            self.hud.toast(f"Phonon: {note}", "info")
+        elif action == "revoke_all":
+            n = self.hud_auth.revoke()
+            self.hud.toast(f"Logged out {n} HUD session(s).", "warn")
+        self.hud.debug("admin", action, by=getattr(who, "name", "?"))
+
+    async def hud_open(self, url: str, who: Principal | None = None) -> None:
+        """The /open box on the HUD: read the page and put it on the desk."""
+        if self.web is None:
+            return
+        url = (url or "").strip()[:2000]
+        if "://" not in url:
+            url = "https://" + url
+        try:
+            page = await asyncio.to_thread(self.web.fetch, url)
+        except WebError as exc:
+            self.hud.window("text", "Could not open page", f"{url}\n\n{exc}", key="page")
+            return
+        self.hud.window("page", (page.title or urlparse(url).hostname or "Web page")[:60], data=page.to_window(), key="page")
 
     # ------------------------------------------------------------ slash impl
 
@@ -399,6 +569,8 @@ class TheoBot(commands.Bot):
 
     async def _run_text_turn(self, message: discord.Message, content: str, level: Level) -> str:
         key = message.guild.id if message.guild else message.author.id
+        if self.life is not None:
+            self.life.touch()
         history = self.text_histories.setdefault(
             key, ConversationHistory(self.cfg.history_max_messages)
         )
@@ -422,6 +594,8 @@ class TheoBot(commands.Bot):
                 ),
                 mood=prompts.mood_line(clock.now(self.cfg.timezone)),
                 persona_extra=self.cfg.persona_extra,
+                self_model=self.self_model(),
+                inner=self.inner_life(),
             )
         )
         history.add("user", f"[{message.author.display_name}]: {content}")

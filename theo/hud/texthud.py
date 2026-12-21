@@ -24,7 +24,7 @@ def render(snapshot: dict) -> discord.Embed:
     lines = [f"**{l['who']}:** {l['text'][:140]}" for l in h.get("transcript", [])[-5:]]
     if lines:
         e.add_field(name="Transcript", value="\n".join(lines)[:1000], inline=False)
-    for p in h.get("panels", [])[-2:]:
+    for p in [w for w in snapshot.get("desk", []) if w["kind"] in ("text", "list", "code", "metric")][-2:]:
         e.add_field(name=p["title"], value=(p["body"][:900] or "-"), inline=False)
     if h.get("stats"):
         e.set_footer(text="  ·  ".join(f"{k} {v}" for k, v in h["stats"].items())[:200])

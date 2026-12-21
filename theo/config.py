@@ -116,7 +116,8 @@ class Config:
     hud_host: str = "127.0.0.1"
     hud_port: int = 8765
     hud_public_url: str = ""  # e.g. https://hud.example.com, used when building the /hud link
-    hud_token: str = ""  # generated on first start and saved
+    hud_token: str = ""  # legacy, unused: the HUD now logs in with one-time passports (/hud link)
+    hud_viewer_token: str = ""  # optional: a view-only shared secret for headless viewers (OBS); empty = off
     # extra personality text appended to Theo's prompt, e.g. "You are a woman called Theo; you love astronomy."
     persona_extra: str = ""
     # memory (see theo/memory): a SQLite file next to the bot
@@ -135,6 +136,34 @@ class Config:
     phonon_timeout_s: float = 20.0
     # IANA timezone Theo reports times in (empty = the host's own)
     timezone: str = ""
+
+    # free web access (see theo/web): search ddgs -> DuckDuckGo HTML -> Wikipedia, no API keys
+    web_enabled: bool = True
+    web_search_order: str = "ddgs,html,wikipedia"
+    web_timeout_s: float = 12.0
+    web_max_bytes: int = 1_500_000
+    web_cache_s: float = 600.0
+    web_searches_per_10min: int = 20
+    web_allow_private: bool = False  # tests only: lets the fetcher reach 127.0.0.1
+
+    # the desk: Theo's workspace on the HUD (windows survive restarts in this file; empty = memory only)
+    desk_path: str = "theo_desk.json"
+
+    # Theo's free time (see theo/life): she explores, journals and sets her own goals when idle
+    life_enabled: bool = True
+    life_db_path: str = "theo_life.db"
+    life_tick_s: float = 420.0  # how often she considers doing something on her own
+    life_idle_s: float = 90.0  # ...but only after this long without anyone talking to her
+    life_max_steps: int = 6  # tool calls she may chain in one free-time episode
+    life_episodes_per_hour: int = 6  # hard budget so a free LLM tier is never burned through
+    life_may_speak: bool = True  # may she say something out loud when someone is in the call?
+    life_speak_cooldown_s: float = 900.0
+    life_sleep: bool = True  # tidy her own mind when nobody is around, once a day
+    life_sleep_idle_s: float = 1800.0
+    life_thoughts: bool = True  # quiet background thoughts (cheap, capped)
+    life_thoughts_per_hour: int = 6
+    life_chat_quiet_s: float = 35.0  # silence in the call before she may start talking
+    life_chat_gap_s: float = 150.0  # minimum time between conversation starters (grows if nobody answers)
 
     # resilience
     nim_timeout_s: float = 30.0
@@ -188,12 +217,34 @@ class Config:
             ollama_model=os.environ.get("OLLAMA_MODEL", "qwen2.5:3b"),
             ollama_timeout_s=_float("OLLAMA_TIMEOUT_S", 60.0),
             timezone=os.environ.get("THEO_TIMEZONE", "").strip(),
+            web_enabled=_bool("WEB_ENABLED", True),
+            web_search_order=os.environ.get("WEB_SEARCH_ORDER", "ddgs,html,wikipedia").strip().lower(),
+            web_timeout_s=_float("WEB_TIMEOUT_S", 12.0),
+            web_max_bytes=_int("WEB_MAX_BYTES", 1_500_000),
+            web_cache_s=_float("WEB_CACHE_S", 600.0),
+            web_searches_per_10min=_int("WEB_SEARCHES_PER_10MIN", 20),
+            desk_path=os.environ.get("DESK_PATH", "theo_desk.json").strip(),
+            life_enabled=_bool("LIFE_ENABLED", True),
+            life_db_path=os.environ.get("LIFE_DB_PATH", "theo_life.db").strip(),
+            life_tick_s=_float("LIFE_TICK_S", 420.0),
+            life_idle_s=_float("LIFE_IDLE_S", 90.0),
+            life_max_steps=_int("LIFE_MAX_STEPS", 6),
+            life_episodes_per_hour=_int("LIFE_EPISODES_PER_HOUR", 6),
+            life_may_speak=_bool("LIFE_MAY_SPEAK", True),
+            life_speak_cooldown_s=_float("LIFE_SPEAK_COOLDOWN_S", 900.0),
+            life_sleep=_bool("LIFE_SLEEP", True),
+            life_sleep_idle_s=_float("LIFE_SLEEP_IDLE_S", 1800.0),
+            life_thoughts=_bool("LIFE_THOUGHTS", True),
+            life_thoughts_per_hour=_int("LIFE_THOUGHTS_PER_HOUR", 6),
+            life_chat_quiet_s=_float("LIFE_CHAT_QUIET_S", 35.0),
+            life_chat_gap_s=_float("LIFE_CHAT_GAP_S", 150.0),
             persona_extra=os.environ.get("THEO_PERSONA_EXTRA", "").strip(),
             hud_enabled=_bool("HUD_ENABLED", False),
             hud_host=os.environ.get("HUD_HOST", "127.0.0.1").strip(),
             hud_port=int(_float("HUD_PORT", 8765)),
             hud_public_url=os.environ.get("HUD_PUBLIC_URL", "").strip().rstrip("/"),
             hud_token=os.environ.get("HUD_TOKEN", "").strip(),
+            hud_viewer_token=os.environ.get("HUD_VIEWER_TOKEN", "").strip(),
             memory_enabled=_bool("MEMORY_ENABLED", True),
             memory_path=os.environ.get("MEMORY_PATH", "theo_memory.db"),
             memory_budget_chars=int(_float("MEMORY_BUDGET_CHARS", 1400)),
@@ -210,6 +261,10 @@ class Config:
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),
             stale_utterance_s=_float("STALE_UTTERANCE_S", 30.0),
         )
+
+    @property
+    def web_search_providers(self) -> list[str]:
+        return [n.strip() for n in self.web_search_order.replace(";", ",").split(",") if n.strip()]
 
     @property
     def providers(self) -> list[str]:

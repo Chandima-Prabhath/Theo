@@ -12,6 +12,7 @@ interrupting utterance is processed when it completes.
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import os
 import tempfile
@@ -30,7 +31,8 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
 from theo.voice.chunking import split_for_speech
-from theo.voice.router import sniff_ext
+from theo.voice.spoken import opener_of, speakable, voice_shape
+from theo.voice.router import sniff_ext, wav_filters
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
 from theo.voice.receiver import TheoSink
@@ -111,6 +113,8 @@ class VoiceSession:
         self._watchdog_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_playback_end = 0.0
+        self._last_heard = time.monotonic()
+        self._openers: collections.deque = collections.deque(maxlen=4)
         self._speaking = False
         self.started_at = time.time()
 
@@ -275,7 +279,40 @@ class VoiceSession:
 
     # ------------------------------------------------- callbacks from sink
 
+    def inject_text(self, member, text: str) -> None:
+        """A line typed on the HUD: handled like speech that was clearly meant for Theo (no wake word, no STT)."""
+        self._last_heard = time.monotonic()
+        try:
+            self._queue.put_nowait((member, text, time.monotonic()))
+        except asyncio.QueueFull:
+            log.warning("utterance queue full; dropping typed text from %s", member)
+
+    def quiet_for(self) -> float:
+        """Seconds since anyone last said anything in the call."""
+        return time.monotonic() - self._last_heard
+
+    def is_free(self) -> bool:
+        """True when nothing is going on that Theo should not interrupt."""
+        return (self.state == LISTENING and not self._speaking and self._queue.empty()
+                and self.voice is not None)
+
+    async def say_unprompted(self, text: str, language: str | None = None) -> bool:
+        """Speak without being asked (a thought from Theo's free time). False if the moment is not free."""
+        if not self.is_free():
+            return False
+        self.state = SPEAKING
+        try:
+            self.history.add("assistant", text)
+            if self.hud is not None:
+                self.hud.line(self.guild.id, "Theo", text, role="theo")
+            await self.speak(text, language or self.cfg.stt_language)
+        finally:
+            self._last_playback_end = time.monotonic()
+            self.state = LISTENING
+        return True
+
     async def _on_utterance(self, member, audio_f32) -> None:
+        self._last_heard = time.monotonic()
         try:
             self._queue.put_nowait((member, audio_f32, time.monotonic()))
         except asyncio.QueueFull:
@@ -314,10 +351,11 @@ class VoiceSession:
                 self._queue.task_done()
 
     async def _handle_utterance(self, member, audio_f32) -> None:
-        duration = audio_f32.size / 16000.0
+        typed = isinstance(audio_f32, str)  # a line typed on the HUD instead of audio
+        duration = 0.0 if typed else audio_f32.size / 16000.0
         # echo guard: short blips right after our own playback are mic echo
         guard_active = (time.monotonic() - self._last_playback_end) * 1000 < self.cfg.echo_guard_ms
-        if guard_active and duration < 1.0:
+        if guard_active and duration < 1.0 and not typed:
             log.debug("dropped echo-guard blip (%.2fs)", duration)
             return
 
@@ -326,7 +364,11 @@ class VoiceSession:
             log.debug("ignoring blocked user %s", member)
             return
 
-        text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
+        if typed:
+            # a typed HUD line comes from a logged-in Discord user (passport login), so it keeps their own level
+            text, language = audio_f32, self.cfg.stt_language
+        else:
+            text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
         if not text:
             log.info("STT returned nothing for %.1fs of audio from %s", duration, member)
             return
@@ -341,7 +383,7 @@ class VoiceSession:
             text,
             member,
             [m for m in humans if m.id != member.id],
-            wake_hit=self.wake.detect(text),
+            wake_hit=True if typed else self.wake.detect(text),
             unlocked=self.unlock.is_unlocked(member.id),
             needs_wake=self._needs_wake_word(),
             tracker=self.tracker,
@@ -351,7 +393,13 @@ class VoiceSession:
             log.info("not for me (%s): %r", addressing.value, text)
             return
 
+        life = getattr(self.bot, "life", None)
+        if life is not None and addressing is not Addressing.AMBIGUOUS:
+            life.touch()  # someone is here: free time pauses, her social need is met
         line = self.tracker.record(member, text, to_theo=addressing is not Addressing.AMBIGUOUS)
+        if self.hud is not None:
+            self.hud.debug("stt", text[:160], who=member.display_name, language=language, level=level.label,
+                           addressing=getattr(addressing, "name", str(addressing)), typed=typed)
         if self.hud is not None and addressing is not Addressing.AMBIGUOUS:
             self.hud.line(self.guild.id, member.display_name, text)
         if addressing is Addressing.DIRECT:
@@ -386,6 +434,11 @@ class VoiceSession:
         if not reply:
             reply = "Mm, I did not have anything to add there."
         log.info("LLM reply (%.1fs): %r", time.monotonic() - t0, reply)
+        if not is_silent(reply):
+            shaped = voice_shape(reply, prompt, tuple(self._openers))
+            if shaped != reply:
+                log.info("shaped for speech: %r", shaped)
+                reply = shaped
 
         if is_silent(reply):  # the model decided this was not meant for it
             log.info("staying silent: %r was not for me", text)
@@ -400,6 +453,14 @@ class VoiceSession:
             self.hud.line(self.guild.id, "Theo", reply, role="theo")
             self.hud.stats(self.guild.id, llm=getattr(self.nim, "active", None),
                            tts=getattr(self.tts, "last_engine", None), reply=f"{time.monotonic() - t0:.1f}s")
+        self._openers.append(opener_of(reply))
+        life = getattr(self.bot, "life", None)
+        if life is not None:
+            try:
+                life.note_gap(prompt, reply)
+                life.note_topic(prompt, reply)
+            except Exception:  # noqa: BLE001
+                log.exception("could not note the turn for free time")
         self.unlock.unlock(member.id)  # only a real answer keeps the window open
         self.bot.memory.observe(member, self.guild, prompt, reply, self._human_members())
         self.state = SPEAKING
@@ -444,7 +505,19 @@ class VoiceSession:
             memory=memory,
             mood=prompts.mood_line(clock.now(self.cfg.timezone)),
             persona_extra=self.cfg.persona_extra,
+            self_model=self._bot_text("self_model"),
+            inner=self._bot_text("inner_life", query),
+            avoid=", ".join(dict.fromkeys(o for o in self._openers if o)),
         )
+
+    def _bot_text(self, name: str, *args) -> str:
+        """Text the bot builds about Theo herself (setup, inner life); empty if the bot has none."""
+        fn = getattr(self.bot, name, None)
+        try:
+            return fn(*args) if callable(fn) else ""
+        except Exception:  # noqa: BLE001 - a prompt detail must never break a turn
+            log.exception("could not build %s", name)
+            return ""
 
     def _next_turn(self) -> int:
         self._turn += 1
@@ -488,12 +561,13 @@ class VoiceSession:
             return
         messages = [
             {"role": "system", "content": prompts.greeting_prompt(
-                hint=hint, now=clock.describe(self.cfg.timezone), persona_extra=self.cfg.persona_extra)},
+                hint=hint, now=clock.describe(self.cfg.timezone), persona_extra=self.cfg.persona_extra,
+                inner=self._bot_text("greeting_inner"))},
             {"role": "user", "content": f"({member.display_name} joined the call. Say hello.)"},
         ]
         try:
             response = await asyncio.to_thread(
-                self.nim.chat, messages, None, stream=False, temperature=0.8, max_tokens=70, attempts=1)
+                self.nim.chat, messages, None, stream=False, temperature=0.8, max_tokens=90, attempts=1)
         except Exception:  # noqa: BLE001
             log.warning("could not write a greeting", exc_info=True)
             return
@@ -508,49 +582,86 @@ class VoiceSession:
     # ------------------------------------------------------------------- TTS
 
     async def speak(self, text: str, language: str | None = None) -> None:
-        """Speak ``text``. It is cut into sentences; the first one starts playing as
-        soon as it is synthesized while the rest are still being generated."""
+        """Speak ``text`` as plain spoken English.
+
+        Cleaned up for speech, cut into short chunks, and spoken with ONE engine for the whole
+        reply. The next chunk is already being made while the current one plays (at most one
+        ahead, so a small TTS server is never flooded), and Phonon audio starts playing from
+        its first bytes. Only if an engine fails outright does the rest move to the next one.
+        """
         if not self.voice:
             return
-        chunks = split_for_speech(text) or [text]
+        text = speakable(text)
+        chunks = split_for_speech(text)
+        if not chunks:
+            return
         t0 = time.monotonic()
         self._interrupted = False
-        jobs = [asyncio.ensure_future(self.tts.synthesize(c, language)) for c in chunks]
+        engines = self.tts.plan_reply(language)
+        engine = engines[0]
+        pending: dict[int, asyncio.Future] = {}
+
+        def begin(i: int):
+            if i < len(chunks) and i not in pending:
+                pending[i] = asyncio.ensure_future(self.tts.start_clip(chunks[i], language, engine))
+
         try:
-            for i, (chunk, job) in enumerate(zip(chunks, jobs)):
+            begin(0)
+            for i, chunk in enumerate(chunks):
                 if self._interrupted:
                     break
                 try:
-                    audio = await job
-                except Exception:  # noqa: BLE001
-                    log.exception("TTS failed for %r", chunk[:60])
-                    if i == 0:
-                        raise
-                    break
-                if not audio:
-                    log.warning("TTS produced no audio for %r", chunk[:60])
-                    continue
+                    clip = await pending.pop(i)
+                except Exception as exc:  # noqa: BLE001
+                    nxt = [e for e in engines if e != engine]
+                    log.warning("TTS %s failed on chunk %d (%s)", engine, i + 1, exc)
+                    if not nxt:
+                        if i == 0:
+                            raise
+                        break
+                    engine = nxt[0]  # the rest of this reply moves to the next engine
+                    for fut in pending.values():
+                        fut.cancel()
+                    pending.clear()
+                    log.info("rest of the reply continues on %s", engine)
+                    try:
+                        clip = await self.tts.start_clip(chunk, language, engine)
+                    except Exception:  # noqa: BLE001
+                        log.exception("fallback TTS failed too")
+                        break
+                begin(i + 1)  # make the next chunk while this one plays
                 if i == 0:
-                    engine = getattr(self.tts, "last_engine", None) or "tts"
-                    log.info("TTS first audio ready (%.1fs, %d KB, %s, %d chunk(s))",
-                             time.monotonic() - t0, len(audio) // 1024, engine, len(chunks))
-                await self._play_audio(audio, len(chunk))
+                    log.info("TTS first audio ready (%.1fs, %s, %d chunk(s))", time.monotonic() - t0, engine, len(chunks))
+                    if self.hud is not None:
+                        self.hud.debug("tts", f"{engine} · first audio {time.monotonic() - t0:.1f}s · {len(chunks)} chunk(s)",
+                                       engine=engine, seconds=round(time.monotonic() - t0, 2), chunks=chunks,
+                                       streamed=not isinstance(clip, (bytes, bytearray)))
+                await self._play_audio(clip, len(chunk))
         finally:
-            for job in jobs:
-                if not job.done():
-                    job.cancel()
+            for fut in pending.values():
+                fut.cancel()
 
-    async def _play_audio(self, audio: bytes, text_len: int) -> None:
-        fd, path = tempfile.mkstemp(suffix=sniff_ext(audio), prefix="theo_")
-        os.close(fd)
+    async def _play_audio(self, audio, text_len: int) -> None:
+        """Play bytes (a finished clip) or an ``AudioStream`` (audio still arriving)."""
+        streaming = not isinstance(audio, (bytes, bytearray))
+        path = None
         try:
-            with open(path, "wb") as f:
-                f.write(audio)
+            is_wav = True if streaming else audio[:4] == b"RIFF"
+            options = "-loglevel error"
+            if is_wav and (af := wav_filters(self.cfg)):  # Phonon: speed/volume are applied here
+                options += f" -af {af}"
+            if streaming:
+                source = discord.FFmpegPCMAudio(audio, pipe=True, options=options)
+            else:
+                fd, path = tempfile.mkstemp(suffix=sniff_ext(audio), prefix="theo_")
+                os.close(fd)
+                with open(path, "wb") as f:
+                    f.write(audio)
+                source = discord.FFmpegPCMAudio(path, options=options)
             if self.voice.is_playing():
                 self.voice.stop_playing()
             if self.sink:
                 self.sink.reset_barge_in()
-            source = discord.FFmpegPCMAudio(path, options="-loglevel error")
             done = asyncio.Event()
 
             def _after(error):
@@ -571,10 +682,13 @@ class VoiceSession:
             finally:
                 self._speaking = False
         finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            if streaming:
+                audio.close()
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ misc
 

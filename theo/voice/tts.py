@@ -68,8 +68,9 @@ class EdgeTTS:
                     self._lang_voices[lang] = better
 
     def voice_for(self, language: str | None) -> str:
-        if self.cfg.tts_voice_override:
-            return self.cfg.tts_voice_override
+        override = self.cfg.tts_voice_override
+        if override and not override.lower().startswith("phonon:"):  # "phonon:..." is not an Edge voice
+            return override
         if language:
             voice = self._lang_voices.get(language[:2].lower())
             if voice:
