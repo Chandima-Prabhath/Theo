@@ -499,15 +499,15 @@ class VoiceSession:
             mood=prompts.mood_line(clock.now(self.cfg.timezone)),
             persona_extra=self.cfg.persona_extra,
             self_model=self._bot_text("self_model"),
-            inner=self._bot_text("inner_life"),
+            inner=self._bot_text("inner_life", query),
             avoid=", ".join(dict.fromkeys(o for o in self._openers if o)),
         )
 
-    def _bot_text(self, name: str) -> str:
+    def _bot_text(self, name: str, *args) -> str:
         """Text the bot builds about Theo herself (setup, inner life); empty if the bot has none."""
         fn = getattr(self.bot, name, None)
         try:
-            return fn() if callable(fn) else ""
+            return fn(*args) if callable(fn) else ""
         except Exception:  # noqa: BLE001 - a prompt detail must never break a turn
             log.exception("could not build %s", name)
             return ""

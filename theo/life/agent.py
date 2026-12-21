@@ -21,6 +21,7 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext
 from theo.life import seeds
+from theo.life.board import Board, render as render_board
 from theo.life.drives import Drives
 from theo.life.store import LifeStore
 
@@ -123,6 +124,11 @@ class ObservedRegistry:
             hint = arguments.get("query") or arguments.get("url") or arguments.get("title") or ""
             self.hud.activity(f"{name.replace('_', ' ')}: {str(hint)[:80]}".strip(": "))
         result = await self.inner.execute(name, arguments, ctx)
+        board = getattr(self, "board", None)
+        if board is not None and name in ("show_on_hud", "hud_template", "hud_compose", "open_page"):
+            what = arguments.get("title") or arguments.get("url") or arguments.get("template") or ""
+            if what:
+                board.post("desk", f"I put '{str(what)[:80]}' on the desk", 0.3, source=name)
         if self.store is not None:
             if name == "web_search":
                 self.store.saw("query", str(arguments.get("query") or ""))
@@ -137,6 +143,7 @@ class LifeLoop:
         self.cfg = bot.cfg
         self.store = store or LifeStore(self.cfg.life_db_path)
         self.drives = Drives.load(self.store.get("drives"))
+        self.board = Board(self.store, on_event=self._board_event)
         self.paused = False
         self.in_episode = False
         self.last_touch = time.monotonic()
@@ -248,10 +255,18 @@ class LifeLoop:
             memory = self.bot.memory.context_for(humans[0], session.guild, humans, "", private_ok=len(humans) <= 1)
         except Exception:  # noqa: BLE001
             memory = ""
+        ids = [getattr(m, "id", 0) for m in humans]
+        picked = self.board.top(chat, 1, ids, min_score=0.3, kinds=("tell", "finding", "goal", "journal", "interest", "gap"))
+        if picked:  # something real she actually has on her mind beats a random move
+            self.board.mark_used([picked[0]["id"]])
+            move = (f"bring up this thing that's on your mind, in your own words, as a natural thought: "
+                    f"\"{picked[0]['text']}\"")
+        else:
+            move = self.rng.choice(prompts.STARTER_MOVES)
         prompt = prompts.starter_prompt(
             names=", ".join(m.display_name for m in humans), now=clock.describe(self.cfg.timezone),
-            move=self.rng.choice(prompts.STARTER_MOVES), recent_chat=chat, memory=memory,
-            inner=self.inner_block(), avoid=" | ".join(self._starters[-3:]), persona_extra=self.cfg.persona_extra)
+            move=move, recent_chat=chat, memory=memory,
+            inner=f"You feel {self.drives.mood()}.", avoid=" | ".join(self._starters[-3:]), persona_extra=self.cfg.persona_extra)
         messages = [{"role": "system", "content": prompt}, {"role": "user", "content": "(say it)"}]
         try:
             resp = await asyncio.to_thread(session.nim.chat, messages, None, stream=False,
@@ -265,6 +280,11 @@ class LifeLoop:
         return text
 
     # -------------------------------------------------------------------- state
+
+    def _board_event(self, kind: str, title: str, **fields) -> None:
+        hud = getattr(self.bot, "hud", None)
+        if hud is not None:
+            hud.debug(kind, title, **fields)
 
     def _sessions(self) -> list:
         return [s for s in self.bot.sessions.values() if getattr(s, "voice", None) is not None]
@@ -288,19 +308,13 @@ class LifeLoop:
         self._ep_times = [t for t in self._ep_times if t > cutoff]
         return len(self._ep_times) < self.cfg.life_episodes_per_hour
 
-    def inner_block(self) -> str:
-        d = self.drives
-        out = f"Right now you feel {d.mood()}."
-        goals, interests = self.store.open_goals(3), self.store.interests(5)
-        if goals:
-            out += " Things you are working toward: " + "; ".join(goals) + "."
-        if interests:
-            out += " Things you are into lately: " + ", ".join(interests[:3]) + "."
-        recent = self.store.recent_journal(2)
-        if recent:
-            out += " From your journal: " + " | ".join(r["text"][:160] for r in recent)
-        out += (" This is background only. Do NOT bring up your interests, journal or goals on your own; "
-                "mention one only if they ask what you've been up to or it truly fits what they just said.")
+    def inner_block(self, context: str = "", about_ids=()) -> str:
+        """Her mood plus the few board notes that matter for this moment (marked used, so they don't repeat)."""
+        out = f"Right now you feel {self.drives.mood()}."
+        notes = self.board.top(context, 2, about_ids)
+        if notes:
+            self.board.mark_used([n["id"] for n in notes])
+            out += "\n" + render_board(notes)
         return out
 
     def greeting_inner(self) -> str:
@@ -317,6 +331,7 @@ class LifeLoop:
         hud.set_mind(
             mood=self.drives.mood(), vitals=self.drives.vitals(), goals=self.store.open_goals(5),
             interests=self.store.interests(8), paused=not self.enabled, activity=activity,
+            board=self.board.snapshot(10),
         )
 
     def status(self) -> str:
@@ -332,6 +347,7 @@ class LifeLoop:
     async def step(self, force: bool = False) -> str | None:
         """Maybe live one episode. Returns the urge chosen, or None if she did nothing."""
         now = time.monotonic()
+        self.board.sweep()
         audience = self._audience()
         self.drives.tick(now - self._last_tick, alone=audience is None)
         self._last_tick = now
@@ -392,6 +408,7 @@ class LifeLoop:
         self.drives.after(urge, ok and not repeat)
         if ok and reflection and not repeat:
             self.store.journal(reflection, kind=urge)
+            self.board.post("journal" if urge == "reflect" else "finding", reflection, 0.5, source=urge)
             hud = getattr(self.bot, "hud", None)
             if hud is not None:
                 hud.life_event(urge, reflection)
@@ -427,6 +444,7 @@ class LifeLoop:
         bot = self.bot
         registry = ObservedRegistry(bot.registry.subset(URGE_TOOLS[urge]), getattr(bot, "hud", None), self.store)
         registry.used = used
+        registry.board = self.board
         history = ConversationHistory(30)
         system = (
             prompts.IDENTITY + "\n\n" + LIFE_SYSTEM

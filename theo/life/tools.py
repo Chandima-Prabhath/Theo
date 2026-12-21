@@ -25,6 +25,7 @@ def register(registry: ToolRegistry) -> None:
         if life is None or not str(args.get("text", "")).strip():
             return "Nothing written."
         life.store.journal(str(args["text"]), kind="journal")
+        life.board.post("journal", str(args["text"]), 0.45, source="journal")
         return "Written in your journal."
 
     @registry.register(_schema("add_interest", "Note something you have become interested in.", {"name": _S}, ["name"]))
@@ -32,7 +33,8 @@ def register(registry: ToolRegistry) -> None:
         life = _life(ctx)
         if life is None:
             return "Not available."
-        life.store.add_interest(str(args.get("name", "")))
+        name = life.store.add_interest(str(args.get("name", "")))
+        life.board.post("interest", f"I've gotten into {name}", 0.35, source="interest")
         life.publish()
         return "Noted. It's one of your interests now."
 
@@ -42,6 +44,7 @@ def register(registry: ToolRegistry) -> None:
         if life is None or not str(args.get("text", "")).strip():
             return "Not available."
         life.store.add_goal(str(args["text"]))
+        life.board.post("goal", str(args["text"]), 0.6, source="goal")
         life.publish()
         return "Goal set."
 
@@ -61,6 +64,7 @@ def register(registry: ToolRegistry) -> None:
         if life is None or not str(args.get("text", "")).strip():
             return "Not available."
         life.store.add_tell(str(args["text"]))
+        life.board.post("tell", str(args["text"]), 0.8, source="tell")
         return "Saved. You'll bring it up next time you talk."
 
     @registry.register(_schema("say_aloud", "Say one short thing out loud to the people in the voice call (free time only).",

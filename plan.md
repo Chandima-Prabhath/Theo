@@ -1,6 +1,6 @@
 # Plan: from linear bot to a living workspace
 
-Status: plan only, nothing below is built yet. Branch: `feature/desk-web-life`.
+Status: Step 1 built (board, selector, Mind-tab view, starters and prompts use it). Steps 2 to 4 not started. Branch: `feature/desk-web-life`.
 
 ## Why
 
@@ -54,7 +54,7 @@ Rules that keep it from becoming noise or an API bill:
 
 Each step is shippable on its own, has tests, and gets checked against a real transcript before the next starts.
 
-### Step 1: the board and the selector
+### Step 1: the board and the selector (done)
 
 - `theo/life/board.py`: `Board` (SQLite table `notes` in `theo_life.db`), `post()`, `top(context, n)`, `mark_used()`,
   `sweep()` (expire, merge near-duplicates with the existing `similar()`), `snapshot()` for the HUD.

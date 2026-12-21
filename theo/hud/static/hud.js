@@ -81,6 +81,16 @@
     const v = $("vitals"); v.replaceChildren(); Object.entries(m.vitals || {}).forEach(([k, x]) => v.append(ring(k, x)));
     const g = $("goals"); g.replaceChildren(); (m.goals || []).forEach(x => g.append(el("li", "", x.text || String(x)))); $("nogoals").style.display = (m.goals || []).length ? "none" : "block";
     const i = $("interests"); i.replaceChildren(); (m.interests || []).slice(0, 20).forEach(x => i.append(el("span", "chip", x.topic || String(x))));
+    if (m.board) {
+      const b = $("board"); b.replaceChildren();
+      m.board.slice(0, 10).forEach(n => {
+        const row = el("div", "note"), bar = el("span", "bar"); bar.style.width = Math.round(Math.min(1, n.score) * 100) + "%";
+        row.append(el("span", "chip", n.kind), document.createTextNode(n.text), bar,
+          el("small", "", (n.age < 90 ? "now" : n.age < 5400 ? Math.round(n.age / 60) + "m" : Math.round(n.age / 3600) + "h") + (n.used ? " · used " + n.used : "")));
+        b.append(row);
+      });
+      $("noboard").style.display = m.board.length ? "none" : "block";
+    }
     const a = $("activity"); a.replaceChildren(); if (m.activity) a.append(el("b", "", "● "), document.createTextNode(m.activity));
     if (m.feed) { $("life").replaceChildren(); m.feed.slice(-14).forEach(lifeEvent); }
   }
@@ -266,7 +276,7 @@
   function focusWindow(id) { const r = wins.get(id); if (!r) return; view("desk"); front(r); r.el.classList.add("focus"); setTimeout(() => r.el.classList.remove("focus"), 2200); if (r.el.scrollIntoView) r.el.scrollIntoView({ block: "nearest" }); }
 
   // ------------------------------------------------------------------ debug console (admins)
-  const KINDS = ["llm", "tool", "stt", "tts", "state", "log", "life", "error", "admin"];
+  const KINDS = ["llm", "tool", "stt", "tts", "state", "log", "life", "board", "error", "admin"];
   const dbg = { rows: [], filter: new Set(KINDS), q: "", paused: false, sel: null };
   function dbgStats() {
     const box = $("dbg-stats"); box.replaceChildren();

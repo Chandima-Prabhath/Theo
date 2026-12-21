@@ -294,8 +294,8 @@ class TheoBot(commands.Bot):
             f"- Your tools: {tools}."
         )
 
-    def inner_life(self) -> str:
-        return self.life.inner_block() if self.life else ""
+    def inner_life(self, context: str = "") -> str:
+        return self.life.inner_block(context) if self.life else ""
 
     def greeting_inner(self) -> str:
         return self.life.greeting_inner() if self.life else ""

@@ -194,3 +194,9 @@ ul.goals { margin: 0; padding-left: 18px; } ul.goals li { margin: 3px 0; } .chip
   #activity, .kbd span, .who small, .dbg-main { display: none; } .dbg-main { display: block; }
 }
 @media (prefers-reduced-motion: reduce) { .line, .win, .event, .toast, #deskwrap::before { animation: none !important; } }
+
+.note{position:relative;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid rgba(150,180,255,.1);font-size:13px}
+.note .chip{font-size:10px;padding:1px 7px;text-transform:uppercase;letter-spacing:.06em}
+.note .bar{position:absolute;left:0;bottom:0;height:2px;background:var(--accent);opacity:.55;border-radius:2px}
+.note small{margin-left:auto;color:var(--muted,#8fa0c4)}
+.boardcard{grid-column:span 2}
