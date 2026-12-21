@@ -158,14 +158,14 @@ def test_private_memory_is_not_in_the_prompt_when_others_are_present(tmp_path):
     assert "therapy" in nim.last_system  # alone now
 
 
-def test_typed_hud_line_skips_stt_needs_no_wake_word_and_is_capped(tmp_path):
+def test_typed_hud_line_skips_stt_needs_no_wake_word_and_keeps_the_users_level(tmp_path):
     alex, sam = person(1, "Alex"), person(2, "Sam")
     nim = FakeNIM(NIMResponse(content="Typed reply."))
     s, spoken, _ = build(tmp_path, nim, [alex, sam], [])  # STT would raise if it were called
     seen = []
     s.bot.life = NS(touch=lambda: seen.append("touch"), inner_block=lambda: "", greeting_inner=lambda: "")
-    s.bot.cfg.owner_ids = (1,)  # Alex is the owner...
-    asyncio.run(s._handle_utterance(alex, "what time is it"))  # ...but typed lines are capped
+    s.bot.cfg.owner_ids = (1,)  # Alex is the owner; the HUD session is logged in as Alex, so that level applies
+    asyncio.run(s._handle_utterance(alex, "what time is it"))
     assert spoken == ["Typed reply."] and nim.calls == 1
-    assert "owner" not in nim.last_system.split("Alex")[1][:40].lower()
+    assert "owner" in nim.last_system.lower()
     assert seen == ["touch"]

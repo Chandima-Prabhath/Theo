@@ -287,8 +287,10 @@ Discord bots cannot officially stream video or "Go Live" (the libraries that do 
 The page is a **desk**: a free-form workspace of windows Theo (and you) can use. She can put notes, lists, code, metrics, charts, search results, web pages in a reading view, live site frames, and small **playground** apps (sandboxed HTML/JS) on it. Windows can be dragged, resized, maximised, pinned and closed; the desk is saved and survives restarts. There is a **Call** tab (transcript, roster, orb) and a **Mind** tab (her mood, needs, goals, interests, and what she has been up to). At the bottom you can type to her (it is treated as speaking to her, no wake word) or `/open <url>` to read a page on the desk.
 
 1. Set `HUD_ENABLED=true` (and optionally `HUD_PORT`, `HUD_PUBLIC_URL`) and restart.
-2. Run `/hud link` (admin) to get your private link. **The token is the key to the HUD: anyone with the link can watch and type to her**, so treat it like a password. Typed lines run with at most "trusted" access, never admin/owner.
-3. Set `THEO_OWNER_IDS` to your Discord id so typed lines are attributed to you (otherwise she only accepts them when exactly one human is in the call).
+2. Run `/hud link` in Discord. You get a **one-time passport link** (valid 2 minutes, single use, bound to your Discord account and your access level). Opening it signs that browser in with a secure cookie; anyone else holding a used or expired link gets nothing. `/hud revoke [member]` ends sessions, `/hud who` lists them (admin). Put the HUD behind HTTPS if it is exposed beyond your LAN. `HUD_VIEWER_TOKEN` optionally enables a view-only legacy bearer token.
+3. The HUD is the main interface: Desk (windows and block boards Theo composes with `hud_template`, `hud_compose`, `hud_patch`, `hud_layout`, `hud_theme`, `hud_scene`), Call, Mind, and an admin-only Debug console (LLM prompts/replies, tools, STT, TTS, logs, life loop). Press Ctrl/Cmd+K for commands.
+4. Voice replies are rewritten into spoken English, and each reply uses one TTS engine (Phonon streams when the server supports it).
+5. Set `THEO_OWNER_IDS` to your Discord id so typed lines are attributed to you (otherwise she only accepts them when exactly one human is in the call).
 
 ## The internet (free, no keys)
 

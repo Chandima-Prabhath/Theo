@@ -199,3 +199,72 @@ def test_prompts_carry_self_knowledge_and_no_old_refusal_hooks():
     assert "model X" in p and "You feel calm." in p
     assert "Want me to leave the call?" not in p
     assert "no internet" not in p.lower()
+
+
+# ---------------------------------------------------------- not repeating herself
+
+def test_interest_near_duplicates_merge_and_stay_short(tmp_path):
+    s = LifeStore(str(tmp_path / "l.db"))
+    first = s.add_interest("apple music replay 2026 all-time listening insights and more words")
+    assert len(first.split()) <= 5
+    s.add_interest("apple music replay 2026 features")
+    s.add_interest("Apple Music Replay 2026 features and listening insights")
+    s.add_interest("octopus camouflage")
+    assert len(s.interests()) == 2
+
+
+def test_clean_reflection_drops_stage_directions_and_questions():
+    from theo.life.agent import clean_reflection
+    raw = "--- *writes a quiet journal entry* I read about tardigrades surviving space. How are you doing today?"
+    assert clean_reflection(raw) == "I read about tardigrades surviving space."
+
+
+def test_same_search_or_page_is_refused_the_second_time(tmp_path):
+    from theo.life.agent import ObservedRegistry
+
+    class Inner:
+        calls = 0
+
+        async def execute(self, name, args, ctx):
+            Inner.calls += 1
+            return "ok"
+
+    store = LifeStore(str(tmp_path / "l.db"))
+    reg = ObservedRegistry(Inner(), None, store)
+    assert run(reg.execute("web_search", {"query": "apple music replay 2026 features"}, None)) == "ok"
+    msg = run(reg.execute("web_search", {"query": "apple music replay 2026 all-time"}, None))
+    assert "already searched" in msg and Inner.calls == 1
+    assert run(reg.execute("web_search", {"query": "how octopuses change colour"}, None)) == "ok"
+    run(reg.execute("open_page", {"url": "https://a.test/x/"}, None))
+    assert "already read" in run(reg.execute("open_page", {"url": "https://a.test/x"}, None))
+
+
+def test_a_repeated_entry_is_not_kept(tmp_path):
+    nim = FakeNim(NIMResponse(content="I put a quiet note on the desk and wrote in my journal about the evening."),
+                  NIMResponse(content="I put a quiet note on the desk and wrote in my journal about the evening."))
+    bot = make_bot(tmp_path, nim)
+    run(bot.life.live("reflect"))
+    run(bot.life.live("reflect"))
+    assert len(bot.life.store.recent_journal(10)) == 1  # the second was a repeat
+    eps = bot.life.store.export()["episodes"]
+    assert "repeat" in eps[1]["reflection"] and eps[1]["ok"] == 0
+
+
+def test_urge_choice_has_variety_and_tools_depend_on_the_urge(tmp_path):
+    bot = make_bot(tmp_path, FakeNim())
+    life = bot.life
+    for _ in range(4):
+        life.store.add_episode("explore", [], "x", 1, True, "calm")
+    picks = [life.pick_urge(False, False) for _ in range(60)]
+    assert picks.count("explore") < picks.count("reflect") + picks.count("build") + picks.count("leave_note") + picks.count("rest")
+    assert "reach_out" not in picks  # alone: she leaves a note instead of speaking
+    nim = FakeNim(NIMResponse(content="Thinking about patience."))
+    bot2 = make_bot(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, nim)
+    run(bot2.life.live("reflect"))
+    assert "web_search" not in nim.seen_tools[0] and "write_journal" in nim.seen_tools[0]
+
+
+def test_rest_is_silent(tmp_path):
+    bot = make_bot(tmp_path, FakeNim())
+    run(bot.life.live("rest"))
+    assert bot.life.store.recent_journal() == [] and not bot.hud.feed and bot.life._ep_times == []

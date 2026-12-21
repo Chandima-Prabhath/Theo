@@ -1,0 +1,431 @@
+/* Theo HUD: the main interface. Everything is drawn with DOM text nodes; nothing from the bot is ever parsed as HTML. */
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const B = window.TheoBlocks, el = B.el, safeUrl = B.safeUrl;
+  const S = { state: "idle", level: 0, target: 0, t: 0, me: null, view: "desk", accent: "", scenes: [] };
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const narrow = () => matchMedia("(max-width: 860px)").matches;
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (_) { return ""; } };
+  const ago = (ts) => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
+  const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour12: false });
+  let ws = null, backoff = 1000;
+  const send = (obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+  const ctx = { send };
+
+  // ------------------------------------------------------------------ chrome
+  function applyAccent() {
+    const b = document.body.style, quiet = (S.state === "idle" || S.state === "listening") && document.body.dataset.link === "up";
+    if (quiet && /^#[0-9a-f]{6}$/i.test(S.accent)) {
+      const n = parseInt(S.accent.slice(1), 16);
+      b.setProperty("--accent", S.accent); b.setProperty("--accent-rgb", [(n >> 16) & 255, (n >> 8) & 255, n & 255].join(", "));
+    } else { b.removeProperty("--accent"); b.removeProperty("--accent-rgb"); }
+  }
+  function setState(s) { S.state = s; document.body.dataset.state = s; $("stateword").textContent = s; applyAccent(); }
+  function setLink(up) { document.body.dataset.link = up ? "up" : "down"; $("link").textContent = up ? "LINK ONLINE" : "LINK DOWN"; applyAccent(); }
+  function setUi(ui) {
+    ui = ui || {}; S.accent = ui.accent || "";
+    $("deskwrap").className = "scene-" + (ui.scene || "aurora"); applyAccent();
+  }
+  function setMe(me) {
+    S.me = me; if (!me) return;
+    $("who-name").textContent = me.name; $("who-level").textContent = me.label; $("who-ico").textContent = (me.name || "?").slice(0, 1).toUpperCase();
+    $("rail-debug").hidden = !me.admin; if (!me.admin && S.view === "debug") view("desk");
+  }
+  function view(name) {
+    S.view = name; document.body.dataset.view = name;
+    document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "view-" + name));
+    document.querySelectorAll("#rail [data-view]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.view === name)));
+    if (name === "desk") relayoutSoon();
+  }
+  function toast(d) {
+    const t = el("div", "toast " + (d.tone || "info")); if (d.title) t.append(el("b", "", d.title)); t.append(document.createTextNode(d.text || ""));
+    $("toasts").append(t); setTimeout(() => t.remove(), d.ms || 6000); while ($("toasts").children.length > 5) $("toasts").firstChild.remove();
+  }
+
+  // ------------------------------------------------------------------ call
+  function roster(members) {
+    const box = $("roster"); box.replaceChildren();
+    (members || []).forEach(m => { const p = el("div", "person" + (m.bot ? " bot" : "")); p.dataset.name = m.name; p.append(el("span", "dot"), el("span", "", m.name)); box.append(p); });
+    if (!(members || []).length) box.append(el("div", "muted", "nobody yet"));
+  }
+  let capTimer = 0;
+  function caption(text) {
+    const c = $("caption"); c.textContent = text; c.classList.add("on"); clearTimeout(capTimer);
+    capTimer = setTimeout(() => c.classList.remove("on"), Math.min(14000, 3500 + text.length * 55));
+  }
+  function addLine(l) {
+    const feed = $("feed"), d = el("div", "line " + (l.role === "theo" ? "theo" : "") + (l.to_theo === false ? " aside" : ""));
+    d.append(el("div", "who", l.who + (l.to_theo === false && l.role !== "theo" ? "  ·  not to me" : "")), el("div", "t", l.text));
+    feed.append(d); while (feed.children.length > 80) feed.firstChild.remove(); feed.scrollTop = feed.scrollHeight;
+    if (l.role === "theo") caption(l.text);
+    else if (l.to_theo !== false) document.querySelectorAll(".person").forEach(p => { if (p.dataset.name === l.who) { p.classList.add("talking"); setTimeout(() => p.classList.remove("talking"), 1800); } });
+  }
+  function stats(s) {
+    const f = $("stats"); f.replaceChildren();
+    Object.entries(s || {}).forEach(([k, v]) => { const d = el("div"); d.append(el("small", "", k), el("b", "", String(v))); f.append(d); });
+  }
+  function loadGuild(h) { h = h || {}; setState(h.state || "idle"); roster(h.members); stats(h.stats); $("feed").replaceChildren(); (h.transcript || []).forEach(addLine); }
+
+  // ------------------------------------------------------------------ mind
+  const ICON = { explore: "🔎", read: "📖", think: "💭", reflect: "💭", write: "✎", build: "🛠", goal: "🎯", rest: "☾", say: "🗣", reach_out: "🗣", leave_note: "✉", note: "✦", error: "!" };
+  function ring(label, x) {
+    const NSV = "http://www.w3.org/2000/svg", w = el("div", "ring"), s = document.createElementNS(NSV, "svg"); s.setAttribute("viewBox", "0 0 100 100");
+    const mk = (a) => { const c = document.createElementNS(NSV, "circle"); for (const k in a) c.setAttribute(k, a[k]); return c; }, r = 38, C = 2 * Math.PI * r;
+    s.append(mk({ cx: 50, cy: 50, r, fill: "none", stroke: "rgba(150,180,255,.16)", "stroke-width": 9 }),
+      mk({ cx: 50, cy: 50, r, fill: "none", stroke: "var(--accent)", "stroke-width": 9, "stroke-linecap": "round", "stroke-dasharray": (C * Math.max(0, Math.min(1, x))) + " " + C, transform: "rotate(-90 50 50)" }));
+    const t = document.createElementNS(NSV, "text"); t.setAttribute("x", 50); t.setAttribute("y", 56); t.setAttribute("text-anchor", "middle"); t.setAttribute("fill", "#e8f0ff"); t.setAttribute("font-size", "22"); t.setAttribute("font-weight", "700"); t.textContent = Math.round(x * 100);
+    s.append(t); w.append(s, el("small", "", label)); return w;
+  }
+  function mind(m) {
+    m = m || {}; $("mood").textContent = m.mood || "…"; $("moodnote").textContent = m.paused ? "free time is paused" : "";
+    const v = $("vitals"); v.replaceChildren(); Object.entries(m.vitals || {}).forEach(([k, x]) => v.append(ring(k, x)));
+    const g = $("goals"); g.replaceChildren(); (m.goals || []).forEach(x => g.append(el("li", "", x.text || String(x)))); $("nogoals").style.display = (m.goals || []).length ? "none" : "block";
+    const i = $("interests"); i.replaceChildren(); (m.interests || []).slice(0, 20).forEach(x => i.append(el("span", "chip", x.topic || String(x))));
+    const a = $("activity"); a.replaceChildren(); if (m.activity) a.append(el("b", "", "● "), document.createTextNode(m.activity));
+    if (m.feed) { $("life").replaceChildren(); m.feed.slice(-14).forEach(lifeEvent); }
+  }
+  function lifeEvent(e) {
+    const box = $("life"), row = el("div", "event"), body = el("div");
+    body.append(document.createTextNode(e.text), el("small", "", ago(e.ts))); row.append(el("span", "", ICON[e.kind] || "·"), body); box.prepend(row);
+    while (box.children.length > 14) box.lastChild.remove();
+  }
+
+  // ------------------------------------------------------------------ desk
+  const deskEl = $("desk"), wins = new Map();
+  const ICONS = { text: "¶", list: "☰", code: "‹›", metric: "#", chart: "▥", html: "◈", page: "◎", frame: "▣", links: "⌕", board: "▦" };
+  const SIZES = { text: [360, 260], list: [340, 280], code: [500, 300], metric: [240, 170], chart: [400, 300], html: [540, 440], page: [580, 520], frame: [680, 500], links: [460, 360], board: [520, 400] };
+  const HINT = { s: [300, 220], m: [400, 300], l: [560, 520], xl: [760, 600] };
+  let layout = {}; try { layout = JSON.parse(localStorage.getItem("theo-hud-layout") || "{}"); } catch (_) {}
+  const saveLayout = () => { try { localStorage.setItem("theo-hud-layout", JSON.stringify(layout)); } catch (_) {} };
+  let zTop = 10;
+  const dims = () => ({ W: deskEl.clientWidth || 1200, H: deskEl.clientHeight || 700 });
+  const rectOf = (rec) => ({ x: rec.el.offsetLeft, y: rec.el.offsetTop, w: rec.el.offsetWidth, h: rec.el.offsetHeight });
+  const rects = () => [...wins.values()].filter(x => !x.el.classList.contains("max")).map(rectOf);
+  function findSpot(w, h, taken) {
+    const { W, H } = dims(), m = 10;
+    for (let y = m; y + Math.min(h, H) <= H; y += 24) for (let x = m; x + Math.min(w, W) <= W; x += 24)
+      if (!taken.some(r => x < r.x + r.w + m && x + w + m > r.x && y < r.y + r.h + m && y + h + m > r.y)) return { x, y };
+    const n = taken.length; return { x: m + (n * 28) % Math.max(60, W - w), y: m + (n * 28) % Math.max(60, H - h) };
+  }
+  function setRect(rec, r) { const s = rec.el.style; s.left = Math.round(r.x) + "px"; s.top = Math.round(r.y) + "px"; s.width = Math.round(r.w) + "px"; s.height = Math.round(r.h) + "px"; }
+  const front = (rec) => { rec.el.style.zIndex = ++zTop; };
+  const remember = (rec) => { layout[rec.w.id] = rectOf(rec); saveLayout(); };
+  function place(rec) {
+    const lay = layout[rec.w.id], { W, H } = dims(), m = 10;
+    if (lay) return setRect(rec, lay);
+    const hint = HINT[rec.w.size] || SIZES[rec.w.kind] || [380, 280], w = Math.min(hint[0], W - 20), h = Math.min(hint[1], H - 20);
+    let p = findSpot(w, h, rects());
+    switch (rec.w.slot) {
+      case "left": p = { x: m, y: p.y }; break; case "right": p = { x: W - w - m, y: p.y }; break;
+      case "top": p = { x: p.x, y: m }; break; case "bottom": p = { x: p.x, y: H - h - m }; break;
+      case "center": p = { x: (W - w) / 2, y: (H - h) / 2 }; break;
+    }
+    setRect(rec, { ...p, w, h });
+    if (rec.w.size === "full") rec.el.classList.add("max");
+  }
+  function drag(rec, header) {
+    header.addEventListener("pointerdown", (ev) => {
+      if (narrow() || ev.target.closest("button") || rec.el.classList.contains("max")) return;
+      front(rec); header.setPointerCapture(ev.pointerId); header.style.cursor = "grabbing";
+      const sx = ev.clientX, sy = ev.clientY, ox = rec.el.offsetLeft, oy = rec.el.offsetTop;
+      const move = (e) => { const { W, H } = dims(); rec.el.style.left = Math.max(-rec.el.offsetWidth + 80, Math.min(W - 80, ox + e.clientX - sx)) + "px"; rec.el.style.top = Math.max(0, Math.min(H - 36, oy + e.clientY - sy)) + "px"; };
+      const up = () => { header.removeEventListener("pointermove", move); header.removeEventListener("pointerup", up); header.style.cursor = ""; remember(rec); };
+      header.addEventListener("pointermove", move); header.addEventListener("pointerup", up);
+    });
+  }
+  function resize(rec, grip) {
+    grip.addEventListener("pointerdown", (ev) => {
+      front(rec); grip.setPointerCapture(ev.pointerId); ev.preventDefault();
+      const sx = ev.clientX, sy = ev.clientY, ow = rec.el.offsetWidth, oh = rec.el.offsetHeight;
+      const move = (e) => { rec.el.style.width = Math.max(220, ow + e.clientX - sx) + "px"; rec.el.style.height = Math.max(130, oh + e.clientY - sy) + "px"; };
+      const up = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); remember(rec); };
+      grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
+    });
+  }
+  function makeWindow(w) {
+    const root = el("section", "win"), head = el("header"), ico = el("span", "ico"), ttl = el("span", "ttl");
+    const pin = el("button", "", "⚲"), max = el("button", "", "⤢"), x = el("button", "", "✕");
+    pin.title = "Keep this window (it will not be replaced to make room)"; pin.setAttribute("aria-label", "Pin window");
+    max.title = "Fill the desk"; max.setAttribute("aria-label", "Maximize window"); x.title = "Close"; x.setAttribute("aria-label", "Close window");
+    head.append(ico, ttl, pin, max, x); root.dataset.id = w.id;
+    const body = el("div", "body"), grip = el("div", "grip"); root.append(head, body, grip);
+    const rec = { el: root, w, ttl, ico, body, pin };
+    pin.onclick = () => send({ type: "pin", id: rec.w.id, pinned: !rec.w.pinned });
+    max.onclick = () => { root.classList.toggle("max"); front(rec); };
+    head.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) max.onclick(); });
+    x.onclick = () => { send({ type: "close", id: rec.w.id }); removeWindow(rec.w.id); };
+    root.addEventListener("pointerdown", () => front(rec)); drag(rec, head); resize(rec, grip);
+    return rec;
+  }
+  function fill(rec) {
+    const w = rec.w, b = rec.body; b.replaceChildren(); b.className = "body";
+    rec.ico.textContent = ICONS[w.kind] || "¶"; rec.ttl.textContent = w.title; rec.el.setAttribute("aria-label", w.title);
+    rec.el.classList.toggle("by-you", w.by === "you"); rec.pin.classList.toggle("on", !!w.pinned);
+    const lines = (w.body || "").split("\n");
+    switch (w.kind) {
+      case "board": b.append(B.render((w.data || {}).blocks, ctx)); break;
+      case "list": { const ul = el("ul", "items"); lines.filter(l => l.trim()).forEach(l => ul.append(el("li", "", l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "")))); b.append(ul); break; }
+      case "code": b.append(el("pre", "code", w.body || "")); break;
+      case "metric": { const m = el("div", "metric", lines[0] || ""); if (lines[1]) m.append(el("small", "", lines.slice(1).join(" "))); b.append(m); break; }
+      case "chart": { const pts = Array.isArray(w.data) ? w.data : [], max = Math.max(1e-9, ...pts.map(p => Math.abs(p.value)));
+        pts.forEach(p => { const r = el("div", "bar-row"), bar = el("i"), f = el("b"); f.style.width = Math.max(1, Math.round(Math.abs(p.value) / max * 100)) + "%"; bar.append(f); r.append(el("span", "", p.label), bar, el("span", "", String(p.value) + (p.unit || ""))); b.append(r); }); break; }
+      case "links": fillLinks(rec); break;
+      case "page": fillPage(rec); break;
+      case "frame": fillFrame(rec, safeUrl((w.data || {}).url)); break;
+      case "html": fillHtml(rec); break;
+      default: b.append(el("div", "pre", w.body || ""));
+    }
+  }
+  function fillLinks(rec) {
+    const b = rec.body; (Array.isArray(rec.w.data) ? rec.w.data : []).forEach(r => {
+      const u = safeUrl(r.url); if (!u) return;
+      const d = el("div", "hit"), a = el("a", "t", r.title || u); a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer";
+      const row = el("div", "u"), open = el("button", "mini", "read here"); open.onclick = () => send({ type: "open", url: u });
+      row.append(el("span", "", host(u)), open); d.append(a, row); if (r.snippet) d.append(el("p", "", r.snippet)); b.append(d);
+    });
+    if (!b.children.length) b.append(el("div", "muted", "no results"));
+  }
+  function fillPage(rec) {
+    const d = rec.w.data || {}, b = rec.body; b.classList.add("flush");
+    const bar = el("div", "toolbar"), url = el("span", "url", d.url || ""), mk = (t) => { const x = el("button", "mini", t); x.setAttribute("aria-pressed", "false"); return x; };
+    const rd = mk("Reader"), lv = mk("Live"), ext = el("a", "mini", "↗"), eu = safeUrl(d.url);
+    if (eu) { ext.href = eu; ext.target = "_blank"; ext.rel = "noopener noreferrer"; ext.title = "Open in a new tab"; ext.style.textDecoration = "none"; }
+    bar.append(url, rd, lv, ext); const view = el("div"); view.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0"; b.append(bar, view);
+    const reader = () => {
+      rd.setAttribute("aria-pressed", "true"); lv.setAttribute("aria-pressed", "false"); view.replaceChildren();
+      const r = el("div", "reader"); let list = null;
+      (d.blocks || []).forEach(k => {
+        if (k.t !== "li") list = null;
+        if (k.t === "h") r.append(el(k.l <= 1 ? "h3" : k.l === 2 ? "h4" : "h5", "", k.x));
+        else if (k.t === "li") { if (!list) { list = el("ul"); r.append(list); } list.append(el("li", "", k.x)); }
+        else if (k.t === "q") r.append(el("q", "", k.x)); else if (k.t === "code") r.append(el("pre", "", k.x));
+        else if (k.t === "row") r.append(el("div", "row", k.x)); else r.append(el("p", "", k.x));
+      });
+      if (d.truncated) r.append(el("p", "muted", "…the page continues; open it live or in a tab for the rest."));
+      const links = (d.links || []).filter(l => safeUrl(l.url));
+      if (links.length) { const det = el("details"); det.append(el("summary", "", "Links on this page (" + links.length + ")"));
+        links.forEach(l => { const a = el("a", "", l.text); a.onclick = () => send({ type: "open", url: l.url }); a.title = l.url; det.append(a); }); r.append(det); }
+      view.append(r);
+    };
+    const live = () => { if (!eu) return; lv.setAttribute("aria-pressed", "true"); rd.setAttribute("aria-pressed", "false"); view.replaceChildren();
+      const f = el("iframe"); f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); f.referrerPolicy = "no-referrer"; f.loading = "lazy"; f.src = eu; view.append(f); };
+    rd.onclick = reader; lv.onclick = live; reader();
+  }
+  function fillFrame(rec, u) {
+    const b = rec.body; b.classList.add("flush");
+    const bar = el("div", "toolbar"), url = el("span", "url", u || "(invalid link)"), rd = el("button", "mini", "Reader view"), ext = el("a", "mini", "↗");
+    if (u) { ext.href = u; ext.target = "_blank"; ext.rel = "noopener noreferrer"; ext.style.textDecoration = "none"; rd.onclick = () => send({ type: "open", url: u }); }
+    bar.append(url, rd, ext); b.append(bar);
+    if (u) { const f = el("iframe"); f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); f.referrerPolicy = "no-referrer"; f.src = u; b.append(f); }
+  }
+  function fillHtml(rec) {
+    const b = rec.body; b.classList.add("flush");
+    const bar = el("div", "toolbar"), t = el("span", "url", "mini app · sandboxed, no network"), rs = el("button", "mini", "Restart"), src = el("button", "mini", "Source");
+    src.setAttribute("aria-pressed", "false"); bar.append(t, rs, src); b.append(bar);
+    const holder = el("div"); holder.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0"; b.append(holder);
+    const run = () => { holder.replaceChildren(); const f = el("iframe", "dark"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = rec.w.body || ""; holder.append(f); src.setAttribute("aria-pressed", "false"); };
+    rs.onclick = run; src.onclick = () => { if (src.getAttribute("aria-pressed") === "true") return run(); src.setAttribute("aria-pressed", "true"); holder.replaceChildren(); const p = el("pre", "code", rec.w.body || ""); p.style.cssText = "flex:1;margin:0;padding:12px;overflow:auto"; holder.append(p); };
+    run();
+  }
+  function upsertWindow(w) {
+    let rec = wins.get(w.id);
+    if (!rec) { rec = makeWindow(w); wins.set(w.id, rec); deskEl.append(rec.el); rec.w = w; fill(rec); place(rec); front(rec); }
+    else { rec.w = w; fill(rec); }
+    updateEmpty();
+  }
+  function removeWindow(id) { const rec = wins.get(id); if (rec) { rec.el.remove(); wins.delete(id); delete layout[id]; saveLayout(); } updateEmpty(); }
+  function updateEmpty() { $("empty").classList.toggle("off", wins.size > 0); $("wincount").textContent = wins.size ? wins.size + " window" + (wins.size > 1 ? "s" : "") : ""; }
+  function loadDesk(list) {
+    const ids = new Set((list || []).map(w => w.id));
+    [...wins.keys()].forEach(id => { if (!ids.has(id)) removeWindow(id); });
+    (list || []).forEach(upsertWindow);
+    Object.keys(layout).forEach(k => { if (!ids.has(Number(k))) delete layout[k]; }); saveLayout();
+  }
+
+  // layout modes the bot (or you) can ask for
+  const live = () => [...wins.values()].map(r => { r.el.classList.remove("max"); return r; });
+  function arrange(mode, key) {
+    const all = live(); if (!all.length) return; const { W, H } = dims(), m = 10;
+    layout = {};
+    if (mode === "tile") {
+      const cols = Math.ceil(Math.sqrt(all.length * W / H)), rows = Math.ceil(all.length / cols), cw = (W - m * (cols + 1)) / cols, ch = (H - m * (rows + 1)) / rows;
+      all.forEach((r, i) => { const c = i % cols, ro = Math.floor(i / cols); setRect(r, { x: m + c * (cw + m), y: m + ro * (ch + m), w: cw, h: ch }); });
+    } else if (mode === "cascade") {
+      all.forEach((r, i) => { const [dw, dh] = SIZES[r.w.kind] || [380, 280]; setRect(r, { x: m + i * 34, y: m + i * 34, w: Math.min(dw, W - 60), h: Math.min(dh, H - 60) }); });
+    } else if (mode === "focus") {
+      const pick = (key && [...wins.values()].find(r => r.w.key === key || r.w.title.toLowerCase() === key.toLowerCase())) || all[all.length - 1];
+      const rest = all.filter(r => r !== pick), mw = rest.length ? W * .64 : W - 2 * m, sh = rest.length ? (H - m * (rest.length + 1)) / rest.length : 0;
+      setRect(pick, { x: m, y: m, w: mw - m, h: H - 2 * m }); front(pick); pick.el.classList.add("focus"); setTimeout(() => pick.el.classList.remove("focus"), 1800);
+      rest.forEach((r, i) => setRect(r, { x: mw + m, y: m + i * (sh + m), w: W - mw - 2 * m, h: sh }));
+    } else {
+      const placed = []; all.forEach(r => { const [dw, dh] = SIZES[r.w.kind] || [380, 280], w = Math.min(dw, W - 20), h = Math.min(dh, H - 20), s = findSpot(w, h, placed); placed.push({ ...s, w, h }); setRect(r, { ...s, w, h }); });
+    }
+    all.forEach(remember);
+  }
+  let relayoutTimer = 0; const relayoutSoon = () => { clearTimeout(relayoutTimer); relayoutTimer = setTimeout(() => wins.forEach(r => { const rc = rectOf(r), { W, H } = dims(); if (rc.x > W - 60 || rc.y > H - 40) setRect(r, { x: 10, y: 10, w: rc.w, h: rc.h }); }), 60); };
+  function focusWindow(id) { const r = wins.get(id); if (!r) return; view("desk"); front(r); r.el.classList.add("focus"); setTimeout(() => r.el.classList.remove("focus"), 2200); if (r.el.scrollIntoView) r.el.scrollIntoView({ block: "nearest" }); }
+
+  // ------------------------------------------------------------------ debug console (admins)
+  const KINDS = ["llm", "tool", "stt", "tts", "state", "log", "life", "error", "admin"];
+  const dbg = { rows: [], filter: new Set(KINDS), q: "", paused: false, sel: null };
+  function dbgStats() {
+    const box = $("dbg-stats"); box.replaceChildren();
+    const last = (k, n) => dbg.rows.filter(r => r.kind === k).slice(-n), avg = (a, f) => a.length ? (a.reduce((s, r) => s + (f(r) || 0), 0) / a.length) : 0;
+    const llm = last("llm", 20), tts = last("tts", 20), tools = dbg.rows.filter(r => r.kind === "tool" && Date.now() / 1000 - r.ts < 600), errs = dbg.rows.filter(r => r.kind === "error" || (r.kind === "log" && r.level === "ERROR"));
+    const card = (l, v, tone) => { const c = el("div", "statcard"); c.append(el("small", "", l), el("b", tone ? "tone-" + tone : "", v)); box.append(c); };
+    card("LLM latency", llm.length ? avg(llm, r => r.seconds).toFixed(1) + "s" : "–"); card("TTS first audio", tts.length ? avg(tts, r => r.seconds).toFixed(1) + "s" : "–");
+    card("Tools / 10 min", String(tools.length)); card("Errors", String(errs.length), errs.length ? "bad" : "good"); card("Events", String(dbg.rows.length));
+  }
+  function dbgFilters() {
+    const bar = $("dbg-filters"); bar.replaceChildren();
+    KINDS.forEach(k => { const b = el("button", "mini" + (dbg.filter.has(k) ? " on" : ""), k); b.onclick = () => { dbg.filter.has(k) ? dbg.filter.delete(k) : dbg.filter.add(k); dbgFilters(); dbgRender(); }; bar.append(b); });
+    const q = el("input"); q.placeholder = "search…"; q.value = dbg.q; q.setAttribute("aria-label", "Search events"); q.oninput = () => { dbg.q = q.value.toLowerCase(); dbgRender(); }; bar.append(q);
+    const p = el("button", "mini" + (dbg.paused ? " on" : ""), dbg.paused ? "Resume" : "Pause"); p.onclick = () => { dbg.paused = !dbg.paused; dbgFilters(); if (!dbg.paused) dbgRender(); }; bar.append(p);
+    const c = el("button", "mini", "Clear"); c.onclick = () => { dbg.rows = []; dbg.sel = null; dbgRender(); dbgStats(); $("dbg-detail").replaceChildren(el("span", "muted", "Select an event.")); }; bar.append(c);
+  }
+  function dbgActions() {
+    const box = $("dbg-actions"); box.replaceChildren();
+    [["life_pause", "Pause free time"], ["life_resume", "Resume"], ["life_now", "Free time now"], ["reset_chat", "Reset chats"], ["clear_desk", "Clear desk"], ["reload_tts", "Probe TTS"], ["revoke_all", "Log everyone out"]]
+      .forEach(([a, l]) => { const b = el("button", "mini", l); b.onclick = () => { if (a === "revoke_all" && !confirm("Log every HUD session out (including yours)?")) return; send({ type: "admin", action: a }); toast({ text: l + " sent", tone: "neutral", ms: 2500 }); }; box.append(b); });
+  }
+  const match = (r) => dbg.filter.has(r.kind) && (!dbg.q || JSON.stringify(r).toLowerCase().includes(dbg.q));
+  function dbgRow(r) {
+    const d = el("div", "drow" + (dbg.sel === r.id ? " sel" : "")); d.dataset.id = r.id;
+    d.append(el("span", "ts", clock(r.ts)), el("span", "k k-" + r.kind, r.kind), el("span", "tt", r.title || ""), el("span", "sec", r.seconds != null ? (Math.round(r.seconds * 10) / 10) + "s" : ""));
+    d.onclick = () => { dbg.sel = r.id; dbgDetail(r); document.querySelectorAll(".drow.sel").forEach(x => x.classList.remove("sel")); d.classList.add("sel"); }; return d;
+  }
+  function dbgRender() {
+    if (dbg.paused) return; const list = $("dbg-list"), stick = list.scrollTop < 30; list.replaceChildren();
+    dbg.rows.filter(match).slice(-250).reverse().forEach(r => list.append(dbgRow(r))); if (stick) list.scrollTop = 0;
+  }
+  function dbgDetail(r) {
+    const box = $("dbg-detail"); box.replaceChildren(); const dl = el("dl"), skip = new Set(["id", "kind", "title", "ts", "system", "tail", "reply", "result", "args", "chunks", "reflection", "text"]);
+    dl.append(el("dt", "", "when"), el("dd", "", new Date(r.ts * 1000).toLocaleString()), el("dt", "", "kind"), el("dd", "", r.kind), el("dt", "", "title"), el("dd", "", r.title || ""));
+    Object.keys(r).filter(k => !skip.has(k) && r[k] != null && r[k] !== "").forEach(k => dl.append(el("dt", "", k), el("dd", "", typeof r[k] === "object" ? JSON.stringify(r[k]) : String(r[k])))); box.append(dl);
+    const blob = (label, v) => { if (v == null || v === "" || (Array.isArray(v) && !v.length)) return; box.append(el("h2", "", label)); box.append(el("pre", "", typeof v === "string" ? v : JSON.stringify(v, null, 2))); };
+    blob("text", r.text); blob("args", r.args); blob("result", r.result); blob("reply", r.reply); blob("reflection", r.reflection); blob("chunks", r.chunks); blob("recent messages", r.tail); blob("system prompt", r.system);
+  }
+  function dbgAdd(r) {
+    dbg.rows.push(r); if (dbg.rows.length > 600) dbg.rows.shift(); dbgStats();
+    if (!dbg.paused && match(r)) { const list = $("dbg-list"); list.prepend(dbgRow(r)); while (list.children.length > 250) list.lastChild.remove(); }
+  }
+
+  // ------------------------------------------------------------------ events
+  function load(snap) {
+    setMe(snap.me); setUi(snap.ui); S.scenes = snap.scenes || []; loadGuild(snap.hud); loadDesk(snap.desk); mind(snap.mind);
+    if (snap.debug) { dbg.rows = snap.debug; dbgStats(); dbgRender(); }
+  }
+  function onEvent(e) {
+    const d = e.data;
+    switch (e.type) {
+      case "snapshot": load(e); break;
+      case "session": loadGuild(d); break;
+      case "state": setState(d.state); break;
+      case "roster": roster(d.members); break;
+      case "line": addLine(d); break;
+      case "stats": stats(d); break;
+      case "window": upsertWindow(d); break;
+      case "window_close": removeWindow(d.id); break;
+      case "desk": loadDesk(d.desk); break;
+      case "mind": mind(d); break;
+      case "life": lifeEvent(d); break;
+      case "layout": view("desk"); arrange(d.mode, d.key); break;
+      case "toast": toast(d); break;
+      case "ui": setUi(d); break;
+      case "focus": focusWindow(d.id); break;
+      case "view": if (d.tab !== "debug" || (S.me && S.me.admin)) view(d.tab); break;
+      case "scenes": S.scenes = d.scenes || []; break;
+      case "debug": dbgAdd(d); break;
+    }
+  }
+  function connect() {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    ws.onopen = () => { setLink(true); backoff = 1000; };
+    ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (err) { console.error(err); } };
+    ws.onclose = () => { setLink(false);
+      fetch("/api/state", { credentials: "same-origin" }).then(r => { if (r.status === 401) location.reload(); else setTimeout(connect, backoff = Math.min(backoff * 1.6, 15000)); }).catch(() => setTimeout(connect, backoff = Math.min(backoff * 1.6, 15000))); };
+  }
+
+  // ------------------------------------------------------------------ palette & composer
+  const ACCENTS = { cyan: "#5ee6ff", violet: "#a78bfa", pink: "#ff7ac6", lime: "#b6f35c", amber: "#ffc857", coral: "#ff6b6b", mint: "#4df0b4", blue: "#6aa8ff" };
+  function commands() {
+    const c = [];
+    ["desk", "call", "mind"].concat(S.me && S.me.admin ? ["debug"] : []).forEach(v => c.push({ t: "Go to " + v, run: () => view(v) }));
+    ["tile", "cascade", "tidy"].forEach(m => c.push({ t: "Arrange windows: " + m, run: () => { view("desk"); arrange(m); } }));
+    c.push({ t: "Clear the desk", s: "closes unpinned windows", run: () => [...wins.values()].forEach(r => { if (!r.w.pinned) { send({ type: "close", id: r.w.id }); removeWindow(r.w.id); } }) });
+    Object.keys(ACCENTS).forEach(k => c.push({ t: "Accent: " + k, s: "this browser", run: () => { S.accent = ACCENTS[k]; applyAccent(); } }));
+    ["aurora", "grid", "void", "sunset", "matrix", "plain"].forEach(k => c.push({ t: "Background: " + k, s: "this browser", run: () => { $("deskwrap").className = "scene-" + k; } }));
+    S.scenes.forEach(n => c.push({ t: "Load scene: " + n, run: () => send({ type: "scene", action: "load", name: n }) }));
+    c.push({ t: "Save this arrangement as a scene…", run: () => { const n = prompt("Scene name?"); if (n) send({ type: "scene", action: "save", name: n }); } });
+    wins.forEach(r => c.push({ t: "Focus: " + r.w.title, s: r.w.kind, run: () => focusWindow(r.w.id) }));
+    c.push({ t: "Log out of this browser", run: logout });
+    return c;
+  }
+  let palSel = 0, palItems = [];
+  function palRender() {
+    const q = $("pal-input").value.toLowerCase(), list = $("pal-list"); list.replaceChildren();
+    palItems = commands().filter(c => c.t.toLowerCase().includes(q)).slice(0, 30);
+    const ask = $("pal-input").value.trim(); if (ask) palItems.push({ t: "Ask Theo: " + ask, run: () => send({ type: "say", text: ask }) });
+    palSel = Math.min(palSel, Math.max(0, palItems.length - 1));
+    palItems.forEach((c, i) => { const d = el("div", "pal-item" + (i === palSel ? " sel" : "")); d.setAttribute("role", "option"); d.append(el("span", "", c.t), el("small", "", c.s || "")); d.onclick = () => palRun(c); list.append(d); });
+  }
+  function palRun(c) { palClose(); c.run(); }
+  function palOpen() { $("palette").hidden = false; $("pal-input").value = ""; palSel = 0; palRender(); $("pal-input").focus(); }
+  function palClose() { $("palette").hidden = true; }
+  $("pal-input").addEventListener("input", () => { palSel = 0; palRender(); });
+  $("pal-input").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") palClose();
+    else if (e.key === "ArrowDown") { palSel = Math.min(palItems.length - 1, palSel + 1); palRender(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { palSel = Math.max(0, palSel - 1); palRender(); e.preventDefault(); }
+    else if (e.key === "Enter" && palItems[palSel]) palRun(palItems[palSel]);
+  });
+  $("palette").addEventListener("pointerdown", (e) => { if (e.target === $("palette")) palClose(); });
+  document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("palette").hidden ? palOpen() : palClose(); } });
+  function logout() { fetch("/logout", { method: "POST", credentials: "same-origin" }).finally(() => location.reload()); }
+
+  $("composer").addEventListener("submit", (ev) => {
+    ev.preventDefault(); const i = $("say"), t = i.value.trim(); if (!t) return; i.value = "";
+    let m;
+    if ((m = t.match(/^\/open\s+(\S+)/i))) return send({ type: "open", url: /^[a-z]+:\/\//i.test(m[1]) ? m[1] : "https://" + m[1] });
+    if ((m = t.match(/^\/(tile|cascade|tidy)\b/i))) { view("desk"); return arrange(m[1].toLowerCase()); }
+    if ((m = t.match(/^\/theme\s+(\w+)/i)) && ACCENTS[m[1].toLowerCase()]) { S.accent = ACCENTS[m[1].toLowerCase()]; return applyAccent(); }
+    if ((m = t.match(/^\/scene\s+(save|load)\s+(.+)/i))) return send({ type: "scene", action: m[1].toLowerCase(), name: m[2].trim() });
+    if (/^\/(debug|mind|call|desk)\b/i.test(t)) return view(t.slice(1).toLowerCase());
+    send({ type: "say", text: t });
+  });
+  document.querySelectorAll("#rail [data-view]").forEach(b => { b.onclick = () => view(b.dataset.view); });
+  $("btn-palette").onclick = palOpen; $("btn-logout").onclick = logout;
+  $("btn-tile").onclick = () => arrange("tile"); $("btn-cascade").onclick = () => arrange("cascade"); $("btn-tidy").onclick = () => arrange("tidy");
+  $("btn-closeall").onclick = () => [...wins.values()].forEach(r => { if (!r.w.pinned) { send({ type: "close", id: r.w.id }); removeWindow(r.w.id); } });
+  $("rail-scenes").onclick = () => { const m = $("scenes-menu"); m.replaceChildren(); if (!S.scenes.length) m.append(el("div", "muted", "No saved scenes. Ask Theo to save one, or use the palette."));
+    S.scenes.forEach(n => { const b = el("button", "", n); b.onclick = () => { send({ type: "scene", action: "load", name: n }); m.hidden = true; }; m.append(b); }); m.hidden = !m.hidden; };
+  document.addEventListener("pointerdown", (e) => { const m = $("scenes-menu"); if (!m.hidden && !m.contains(e.target) && e.target.closest("#rail-scenes") == null) m.hidden = true; });
+  window.addEventListener("resize", relayoutSoon);
+  dbgFilters(); dbgActions(); dbgStats();
+
+  // ------------------------------------------------------------------ the orb
+  const cvBig = $("orb"), cvMini = $("orb-mini");
+  const color = () => getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#5ee6ff";
+  function orb(cv, t, col, big) {
+    const g = cv.getContext("2d"); if (!g) return; const W = cv.width, c = W / 2;
+    g.clearRect(0, 0, W, W); g.lineCap = "round"; g.strokeStyle = col; g.fillStyle = col;
+    const grd = g.createRadialGradient(c, c, 0, c, c, W * .2 * (1 + S.level)); grd.addColorStop(0, col + "cc"); grd.addColorStop(1, "transparent");
+    g.globalAlpha = .55 + S.level * .4; g.fillStyle = grd; g.beginPath(); g.arc(c, c, W * .22 * (1 + S.level), 0, 7); g.fill(); g.globalAlpha = 1;
+    (big ? [[.46, 90, 1], [.40, 60, -1.4], [.33, 40, 2]] : [[.44, 24, 1]]).forEach(([r, n, v]) => {
+      g.lineWidth = big ? 2 : 4; g.globalAlpha = .35 + .3 * S.level;
+      for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2 + S.t * v, len = (k % 5 === 0 ? 22 : 10) * (big ? 1 : 1.6) * (1 + (S.state === "speaking" ? S.level * (.6 + .4 * Math.sin(k * 3 + t * 9)) : 0));
+        g.beginPath(); g.moveTo(c + Math.cos(a) * r * W, c + Math.sin(a) * r * W); g.lineTo(c + Math.cos(a) * (r * W - len), c + Math.sin(a) * (r * W - len)); g.stroke(); }
+    });
+    g.globalAlpha = .9; g.lineWidth = big ? 5 : 8;
+    for (let i = 0; i < (big ? 3 : 1); i++) { const a0 = S.t * (2 + i) * (i % 2 ? -1 : 1) + i * 2.1, span = S.state === "thinking" ? 1.3 : .7; g.beginPath(); g.arc(c, c, W * (.27 - i * .03), a0, a0 + span); g.stroke(); }
+  }
+  function frame(ts) {
+    const t = ts / 1000, c = color(); S.t += (reduce ? .05 : ({ idle: .12, listening: .35, thinking: 1.6, speaking: .7 }[S.state] || .2)) * .016;
+    S.target = { idle: .05, listening: .22 + .06 * Math.sin(t * 2), thinking: .35, speaking: .45 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) }[S.state] || .1; S.level += (S.target - S.level) * .08;
+    try { orb(cvMini, t, /^#/.test(c) ? c : "#5ee6ff", false); if (!$("empty").classList.contains("off")) orb(cvBig, t, /^#/.test(c) ? c : "#5ee6ff", true); } catch (_) {}
+    requestAnimationFrame(frame);
+  }
+  try { requestAnimationFrame(frame); } catch (_) {}
+  connect();
+  window.__theo = { onEvent, load, wins, arrange, view, S, dbg, send: (o) => send(o) };   // handy for tests and the browser console
+})();

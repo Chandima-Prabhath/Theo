@@ -10,9 +10,6 @@ from theo.hud.texthud import render
 from theo.llm.tools import ToolContext, build_default_registry
 from tests.test_session_flow import AUDIO, FakeNIM, NIMResponse, build, person, say
 
-TOKEN = "s3cret-token"
-
-
 def run(coro):
     return asyncio.run(coro)
 
@@ -51,26 +48,96 @@ def test_tool_results_are_filtered():
     assert [p["title"] for p in bus.snapshot(1)["desk"]] == ["Time"]
 
 
-def test_server_auth_origin_and_live_events():
+def principal(uid=1, name="Alex", level=Level.MEMBER, guild=1):
+    from theo.hud.auth import Principal
+    return Principal(uid, name, int(level), level.label, guild, level >= Level.ADMIN)
+
+
+async def login(client, auth, who):
+    """Mint a passport, open the interstitial, press Enter: returns the response of POST /login."""
+    secret = auth.mint(who)
+    page = await client.get(f"/login?p={secret}")
+    assert page.status == 200 and who.name in await page.text()  # looking does not spend it
+    return secret, await client.post("/login", data={"p": secret}, allow_redirects=False)
+
+
+def test_passport_login_is_one_time_and_bound_to_the_user():
+    from theo.hud.auth import HudAuth
+
     async def go():
-        bus = HudBus()
-        client = TestClient(TestServer(build_app(bus, TOKEN)))
+        bus, auth = HudBus(), HudAuth()
+        client = TestClient(TestServer(build_app(bus, auth)))
         await client.start_server()
         try:
+            # a stranger: nothing works without a session
+            assert (await client.get("/")).status == 401
+            assert (await client.get("/api/state")).status == 401
+            assert (await client.get("/ws")).status == 401
+            assert (await client.get("/login?p=guess")).status == 401
+            assert (await client.post("/login", data={"p": "guess"})).status == 401
+            assert (await client.get("/static/hud.html")).status == 404  # only the public css/js are served
+
+            secret, resp = await login(client, auth, principal())
+            assert resp.status == 303 and "theo_hud" in resp.cookies
+            assert resp.cookies["theo_hud"]["httponly"] and resp.cookies["theo_hud"]["samesite"].lower() == "strict"
             page = await client.get("/")
             html = await page.text()
-            assert page.status == 200 and "Theo HUD" in html and page.headers["Content-Security-Policy"]
-            assert TOKEN not in html
-            assert (await client.get("/api/state")).status == 401
-            assert (await client.get("/api/state?token=wrong")).status == 401
-            assert (await client.get(f"/api/state?token={TOKEN}")).status == 200
-            assert (await client.get("/api/state", headers={"Authorization": f"Bearer {TOKEN}"})).status == 200
-            assert (await client.get("/ws")).status == 401
-            assert (await client.get(f"/ws?token={TOKEN}", headers={"Origin": "http://evil.example"})).status == 403
+            assert page.status == 200 and "Theo" in html and secret not in html
+            state = await (await client.get("/api/state")).json()
+            assert state["me"]["name"] == "Alex" and state["me"]["admin"] is False and "debug" not in state
+
+            # the same link, used again from a different browser, is dead
+            other = TestClient(TestServer(build_app(bus, auth)))
+            await other.start_server()
+            try:
+                assert (await other.get(f"/login?p={secret}")).status == 401
+                assert (await other.post("/login", data={"p": secret})).status == 401
+                assert (await other.get("/")).status == 401
+            finally:
+                await other.close()
+            # cross-origin form posts and websockets are refused
+            assert (await client.post("/login", data={"p": "x"}, headers={"Origin": "http://evil.example"})).status == 403
+            assert (await client.get("/ws", headers={"Origin": "http://evil.example"})).status == 403
+        finally:
+            await client.close()
+
+    run(go())
+
+
+def test_passport_expires_replaces_older_ones_and_sessions_can_be_revoked():
+    from theo.hud.auth import HudAuth
+
+    auth = HudAuth(ttl=0.05)
+    a = auth.mint(principal())
+    import time
+    time.sleep(0.08)
+    assert auth.peek(a) is None and auth.redeem(a) is None  # expired
+    auth = HudAuth()
+    first, second = auth.mint(principal()), auth.mint(principal())
+    assert auth.redeem(first) is None  # a newer link cancels the older one
+    sid, who = auth.redeem(second)
+    assert who.name == "Alex" and auth.session(sid) is not None and auth.redeem(second) is None
+    assert auth.revoke(who.user_id) == 1 and auth.session(sid) is None
+    assert auth.too_many_attempts("1.2.3.4", limit=2) is False and auth.too_many_attempts("1.2.3.4", limit=2) is False
+    assert auth.too_many_attempts("1.2.3.4", limit=2) is True
+
+
+def test_live_socket_is_scoped_to_the_user_and_debug_is_admin_only():
+    from theo.hud.auth import HudAuth
+
+    async def go():
+        bus, auth = HudBus(), HudAuth()
+        client = TestClient(TestServer(build_app(bus, auth)))
+        await client.start_server()
+        try:
+            await login(client, auth, principal(1, "Alex", Level.MEMBER, guild=1))
             bus.session_started(1, "General", [])
-            ws = await client.ws_connect(f"/ws?token={TOKEN}")
+            bus.session_started(2, "Other server", [])
+            ws = await client.ws_connect("/ws")
             first = await ws.receive_json()
-            assert first["type"] == "snapshot" and first["hud"]["channel"] == "General"
+            assert first["type"] == "snapshot" and first["hud"]["channel"] == "General" and first["me"]["label"]
+            bus.line(2, "Eve", "secret chatter in another server")
+            bus.debug("llm", "prompt", messages=3)
             bus.line(1, "Alex", "<img src=x onerror=alert(1)>")
             evt = await asyncio.wait_for(ws.receive_json(), 2)
             assert evt["type"] == "line" and evt["data"]["text"].startswith("<img")  # raw text; the page uses textContent
@@ -78,12 +145,57 @@ def test_server_auth_origin_and_live_events():
         finally:
             await client.close()
 
+        client = TestClient(TestServer(build_app(bus, auth)))
+        await client.start_server()
+        try:
+            await login(client, auth, principal(9, "Root", Level.ADMIN, guild=1))
+            state = await (await client.get("/api/state")).json()
+            assert state["me"]["admin"] is True and any(d["kind"] == "llm" for d in state["debug"])
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            bus.debug("tool", "roll_dice")
+            evt = await asyncio.wait_for(ws.receive_json(), 2)
+            assert evt["type"] == "debug" and evt["data"]["title"] == "roll_dice"
+            await ws.close()
+        finally:
+            await client.close()
+
+    run(go())
+
+
+def test_commands_run_as_the_logged_in_user_with_their_level():
+    from theo.hud.server import handle_command
+
+    async def go():
+        bus = HudBus()
+        said, acts = [], []
+
+        async def on_say(t, who): said.append((t, who.name))
+
+        async def on_admin(a, who): acts.append((a, who.name))
+
+        bus.on_say, bus.on_admin = on_say, on_admin
+        viewer = principal(0, "viewer", Level.GUEST)
+        member, admin = principal(1, "Alex", Level.MEMBER), principal(9, "Root", Level.ADMIN)
+        w = bus.window("text", "T", "x")
+        await handle_command(bus, {"type": "say", "text": "hi"}, viewer)  # view-only
+        await handle_command(bus, {"type": "close", "id": w["id"]}, viewer)
+        await handle_command(bus, {"type": "admin", "action": "clear_desk"}, member)  # not an admin
+        await handle_command(bus, {"type": "admin", "action": "rm -rf"}, admin)  # not an allowed action
+        await handle_command(bus, {"type": "say", "text": "hello"}, member)
+        await handle_command(bus, {"type": "admin", "action": "life_pause"}, admin)
+        await asyncio.sleep(0.01)
+        assert said == [("hello", "Alex")] and acts == [("life_pause", "Root")] and w["id"] in bus.desk.windows
+
     run(go())
 
 
 def test_page_renders_text_never_html():
-    html = open("theo/hud/static/hud.html").read()
-    assert "innerHTML" not in html and "insertAdjacentHTML" not in html and "eval(" not in html
+    import glob
+    for path in glob.glob("theo/hud/static/*.html") + glob.glob("theo/hud/static/*.js"):
+        src = open(path).read()
+        assert "innerHTML" not in src and "insertAdjacentHTML" not in src and "eval(" not in src, path
+        assert "outerHTML" not in src and "document.write" not in src, path
 
 
 def test_text_hud_embed():
@@ -132,10 +244,10 @@ def test_desk_updates_in_place_evicts_and_persists(tmp_path):
     keep = bus.window("list", "Keep me", "x", pinned=True)
     for i in range(30):
         bus.window("text", f"w{i}", "x")
-    assert len(bus.desk.windows) == 14 and keep["id"] in bus.desk.windows  # pinned survives eviction
+    assert len(bus.desk.windows) == 16 and keep["id"] in bus.desk.windows  # pinned survives eviction
     again = HudBus(path)  # restart
-    assert len(again.desk.windows) == 14 and again.window("text", "new", "x")["id"] > max(bus.desk.windows)
-    assert again.close_windows("keep me") == 1 and again.close_windows("all") == 13 and not again.desk.windows
+    assert len(again.desk.windows) == 16 and again.window("text", "new", "x")["id"] > max(bus.desk.windows)
+    assert again.close_windows("keep me") == 1 and again.close_windows("all") == 15 and not again.desk.windows
 
 
 def test_chart_parsing_and_kind_limits():
@@ -157,18 +269,19 @@ def test_desk_commands_from_the_page():
         bus = HudBus()
         said, opened = [], []
 
-        async def on_say(t): said.append(t)
+        async def on_say(t, who): said.append(t)
 
-        async def on_open(u): opened.append(u)
+        async def on_open(u, who): opened.append(u)
 
         bus.on_say, bus.on_open = on_say, on_open
+        me = principal()
         w = bus.window("text", "T", "x")
-        await handle_command(bus, {"type": "pin", "id": w["id"], "pinned": True})
+        await handle_command(bus, {"type": "pin", "id": w["id"], "pinned": True}, me)
         assert bus.desk.windows[w["id"]]["pinned"] is True
-        await handle_command(bus, {"type": "say", "text": "hi"})
-        await handle_command(bus, {"type": "open", "url": "https://a.test"})
-        await handle_command(bus, {"type": "close", "id": "7; drop"})  # junk is ignored
-        await handle_command(bus, {"type": "close", "id": w["id"]})
+        await handle_command(bus, {"type": "say", "text": "hi"}, me)
+        await handle_command(bus, {"type": "open", "url": "https://a.test"}, me)
+        await handle_command(bus, {"type": "close", "id": "7; drop"}, me)  # junk is ignored
+        await handle_command(bus, {"type": "close", "id": w["id"]}, me)
         await asyncio.sleep(0.01)
         assert said == ["hi"] and opened == ["https://a.test"] and not bus.desk.windows
 

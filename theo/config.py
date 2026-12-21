@@ -116,7 +116,8 @@ class Config:
     hud_host: str = "127.0.0.1"
     hud_port: int = 8765
     hud_public_url: str = ""  # e.g. https://hud.example.com, used when building the /hud link
-    hud_token: str = ""  # generated on first start and saved
+    hud_token: str = ""  # legacy, unused: the HUD now logs in with one-time passports (/hud link)
+    hud_viewer_token: str = ""  # optional: a view-only shared secret for headless viewers (OBS); empty = off
     # extra personality text appended to Theo's prompt, e.g. "You are a woman called Theo; you love astronomy."
     persona_extra: str = ""
     # memory (see theo/memory): a SQLite file next to the bot
@@ -231,6 +232,7 @@ class Config:
             hud_port=int(_float("HUD_PORT", 8765)),
             hud_public_url=os.environ.get("HUD_PUBLIC_URL", "").strip().rstrip("/"),
             hud_token=os.environ.get("HUD_TOKEN", "").strip(),
+            hud_viewer_token=os.environ.get("HUD_VIEWER_TOKEN", "").strip(),
             memory_enabled=_bool("MEMORY_ENABLED", True),
             memory_path=os.environ.get("MEMORY_PATH", "theo_memory.db"),
             memory_budget_chars=int(_float("MEMORY_BUDGET_CHARS", 1400)),

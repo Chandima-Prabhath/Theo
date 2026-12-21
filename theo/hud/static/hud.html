@@ -4,512 +4,86 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Theo HUD</title>
-<style>
-  :root {
-    --bg: #07090e; --bg2: #0c1018; --panel: rgba(18, 24, 36, .86); --panel-solid: #121824;
-    --ink: #e6eef8; --dim: #8497ad; --faint: #52627a; --line: rgba(140, 170, 210, .16); --line2: rgba(140, 170, 210, .3);
-    --cyan: #5ce1ff; --amber: #ffb454; --mint: #7dffb2; --red: #ff6b6b; --violet: #b69cff;
-    --accent: var(--cyan);
-    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
-  }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); overflow: hidden; }
-  body[data-state="thinking"] { --accent: var(--amber); }
-  body[data-state="speaking"] { --accent: var(--mint); }
-  body[data-link="down"] { --accent: var(--red); }
-  button { font: inherit; color: inherit; cursor: pointer; }
-  ::-webkit-scrollbar { width: 8px; height: 8px; } ::-webkit-scrollbar-thumb { background: var(--line2); border-radius: 8px; }
-
-  .app { height: 100%; display: grid; grid-template-rows: 52px 1fr auto; grid-template-columns: 320px 1fr;
-    grid-template-areas: "bar bar" "side desk" "comp comp"; }
-  body.noside .app { grid-template-columns: 0 1fr; } body.noside #side { display: none; }
-
-  /* ---- top bar */
-  .bar { grid-area: bar; display: flex; align-items: center; gap: 14px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--bg2); }
-  .bar canvas { width: 38px; height: 38px; flex: none; }
-  .bar h1 { margin: 0; font-size: 15px; letter-spacing: .32em; font-weight: 650; color: var(--accent); }
-  .pill { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; padding: 3px 10px; border-radius: 99px; border: 1px solid var(--line2); color: var(--accent); }
-  .where { color: var(--dim); font-size: 12px; }
-  #activity { flex: 1; min-width: 0; text-align: center; color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #activity b { color: var(--violet); font-weight: 600; }
-  .tools { display: flex; gap: 6px; }
-  .tools button { background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-size: 12px; color: var(--dim); }
-  .tools button:hover { color: var(--ink); border-color: var(--line2); }
-  .link { font-size: 11px; letter-spacing: .14em; color: var(--dim); }
-  .link::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-
-  /* ---- sidebar */
-  #side { grid-area: side; border-right: 1px solid var(--line); background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
-  .tabs { display: flex; border-bottom: 1px solid var(--line); }
-  .tabs button { flex: 1; background: none; border: 0; padding: 10px; color: var(--dim); font-size: 12px; letter-spacing: .14em; text-transform: uppercase; border-bottom: 2px solid transparent; }
-  .tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--accent); }
-  .tab { display: none; flex: 1; min-height: 0; overflow: auto; padding: 14px; } .tab.on { display: flex; flex-direction: column; gap: 14px; }
-  h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .22em; font-weight: 600; color: var(--faint); text-transform: uppercase; }
-  #roster { list-style: none; margin: 0; padding: 0; }
-  #roster li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
-  #roster .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
-  #roster li.talking .dot { background: var(--cyan); box-shadow: 0 0 10px var(--cyan); }
-  #roster li.bot .dot { background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-  #feed { display: flex; flex-direction: column; gap: 9px; overflow: auto; min-height: 60px; }
-  .line { border-left: 2px solid var(--line2); padding-left: 10px; animation: in .25s ease-out; }
-  .line .who { color: var(--cyan); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; }
-  .line.theo { border-color: var(--mint); } .line.theo .who { color: var(--mint); }
-  .line.aside { opacity: .45; } .line .t { overflow-wrap: anywhere; }
-
-  .bars { display: grid; gap: 7px; }
-  .vital { display: grid; grid-template-columns: 70px 1fr 34px; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
-  .vital i { display: block; height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; } .vital i b { display: block; height: 100%; background: var(--violet); border-radius: 6px; transition: width .6s; }
-  .mood { font-size: 18px; font-weight: 600; } .mood small { color: var(--dim); font-weight: 400; font-size: 12px; margin-left: 6px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; } .chip { font-size: 12px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line2); color: var(--dim); }
-  ul.goals { margin: 0; padding-left: 18px; color: var(--ink); } ul.goals li { margin: 3px 0; }
-  .event { display: grid; grid-template-columns: 22px 1fr; gap: 6px; font-size: 13px; color: var(--ink); animation: in .25s ease-out; }
-  .event small { color: var(--faint); display: block; font-size: 11px; }
-  .muted { color: var(--faint); font-size: 12px; }
-
-  /* ---- desk */
-  #deskwrap { grid-area: desk; position: relative; min-height: 0; min-width: 0; overflow: hidden; }
-  #desk { position: absolute; inset: 0; overflow: hidden;
-    background-image: radial-gradient(circle, rgba(140,170,210,.13) 1px, transparent 1.4px); background-size: 26px 26px;
-    background-color: var(--bg); }
-  #empty { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; text-align: center; color: var(--dim); }
-  #empty canvas { width: min(46vh, 380px); height: min(46vh, 380px); opacity: .95; } #empty p { margin: 4px 0 0; }
-  #empty.off { display: none; }
-  #caption { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(760px, 88%); padding: 10px 18px; border-radius: 14px;
-    background: rgba(7,9,14,.84); border: 1px solid var(--line2); backdrop-filter: blur(8px); font-size: 17px; text-align: center; z-index: 9999; text-wrap: balance;
-    opacity: 0; transition: opacity .35s; pointer-events: none; } #caption.on { opacity: 1; }
-
-  .win { position: absolute; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px;
-    box-shadow: 0 10px 40px rgba(0,0,0,.45); backdrop-filter: blur(10px); overflow: hidden; animation: pop .22s ease-out; min-width: 200px; min-height: 120px; }
-  .win.max { left: 8px !important; top: 8px !important; width: calc(100% - 16px) !important; height: calc(100% - 16px) !important; }
-  .win.by-you { border-color: rgba(92,225,255,.45); }
-  .win > header { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 12px; border-bottom: 1px solid var(--line); cursor: grab; user-select: none; touch-action: none; }
-  .win > header .ico { color: var(--accent); font-size: 13px; flex: none; }
-  .win > header .ttl { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .win > header button { background: none; border: 0; color: var(--faint); width: 24px; height: 24px; border-radius: 6px; line-height: 1; }
-  .win > header button:hover { background: var(--line); color: var(--ink); } .win > header button.on { color: var(--amber); }
-  .win .body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; }
-  .win .body.flush { padding: 0; display: flex; flex-direction: column; }
-  .win .grip { position: absolute; right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; touch-action: none;
-    background: linear-gradient(135deg, transparent 55%, var(--line2) 55%, var(--line2) 62%, transparent 62%, transparent 74%, var(--line2) 74%, var(--line2) 81%, transparent 81%); }
-  .pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .win ul.items { margin: 0; padding-left: 20px; } .win ul.items li { margin: 3px 0; }
-  .win pre.code { margin: 0; font: 12.5px/1.5 var(--mono); color: var(--mint); white-space: pre; overflow: auto; }
-  .win .metric { font-size: 44px; font-weight: 700; line-height: 1.1; color: var(--accent); } .win .metric small { display: block; font-size: 13px; font-weight: 400; color: var(--dim); margin-top: 6px; }
-  .bar-row { display: grid; grid-template-columns: minmax(60px, 28%) 1fr auto; gap: 10px; align-items: center; margin: 7px 0; font-size: 13px; }
-  .bar-row i { display: block; height: 14px; border-radius: 4px; background: var(--line); overflow: hidden; } .bar-row i b { display: block; height: 100%; background: linear-gradient(90deg, var(--cyan), var(--violet)); }
-  .bar-row span:first-child { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .bar-row span:last-child { font-family: var(--mono); font-size: 12px; }
-  .hit { padding: 9px 0; border-bottom: 1px solid var(--line); } .hit:last-child { border: 0; }
-  .hit a.t { color: var(--cyan); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; } .hit a.t:hover { text-decoration: underline; }
-  .hit .u { color: var(--faint); font-size: 11.5px; display: flex; gap: 8px; align-items: center; } .hit p { margin: 3px 0 0; color: var(--dim); font-size: 13px; }
-  .mini { background: none; border: 1px solid var(--line2); border-radius: 6px; padding: 0 7px; font-size: 11px; color: var(--dim); } .mini:hover { color: var(--ink); }
-  .toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--faint); }
-  .toolbar .url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .toolbar .mini[aria-pressed="true"] { color: var(--ink); border-color: var(--accent); }
-  .reader { padding: 14px 18px; overflow: auto; flex: 1; font-size: 14.5px; line-height: 1.62; }
-  .reader h3, .reader h4, .reader h5 { margin: 1.1em 0 .3em; line-height: 1.25; } .reader h3 { font-size: 20px; } .reader h4 { font-size: 16px; } .reader h5 { font-size: 14px; color: var(--dim); }
-  .reader p { margin: .55em 0; } .reader q { display: block; border-left: 3px solid var(--line2); padding-left: 12px; color: var(--dim); margin: .6em 0; quotes: none; }
-  .reader .row { font: 12.5px var(--mono); color: var(--dim); padding: 2px 0; } .reader ul { margin: .3em 0; padding-left: 22px; }
-  .reader pre { background: rgba(0,0,0,.35); padding: 8px 10px; border-radius: 8px; font: 12.5px var(--mono); overflow: auto; }
-  .reader details { margin-top: 14px; color: var(--dim); } .reader details a { display: block; color: var(--cyan); cursor: pointer; margin: 4px 0; font-size: 13px; text-decoration: none; }
-  .win iframe { flex: 1; width: 100%; border: 0; background: #fff; min-height: 0; } .win iframe.dark { background: #0b0f17; }
-
-  /* ---- composer */
-  .comp { grid-area: comp; display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--line); background: var(--bg2); }
-  .comp input { flex: 1; min-width: 0; background: var(--panel-solid); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 13px; color: var(--ink); font: inherit; outline: none; }
-  .comp input:focus { border-color: var(--accent); }
-  .comp button { background: var(--accent); color: #04070c; border: 0; border-radius: 10px; padding: 9px 16px; font-weight: 650; }
-  #stats { display: flex; gap: 14px; color: var(--faint); font-size: 11.5px; letter-spacing: .08em; } #stats b { color: var(--dim); font-weight: 500; }
-  #notice { position: fixed; inset: 0; display: none; place-items: center; background: rgba(7,9,14,.94); text-align: center; padding: 24px; z-index: 99999; }
-  #notice.on { display: grid; }
-
-  @keyframes in { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
-  @keyframes pop { from { opacity: 0; transform: scale(.97); } to { opacity: 1; transform: none; } }
-  @media (max-width: 860px) {
-    html, body { overflow: auto; }
-    .app { height: auto; min-height: 100%; grid-template-columns: 1fr; grid-template-rows: 52px auto auto auto; grid-template-areas: "bar" "desk" "side" "comp"; }
-    #deskwrap { min-height: 60vh; } #desk { position: relative; overflow: visible; min-height: 60vh; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
-    .win, .win.max { position: relative; left: auto !important; top: auto !important; width: 100% !important; height: 380px !important; }
-    .win > header { cursor: default; } .win .grip { display: none; } #stats, #activity { display: none; }
-  }
-  @media (prefers-reduced-motion: reduce) { .line, .win, .event { animation: none; } }
-</style>
+<link rel="stylesheet" href="/static/hud.css">
 </head>
-<body data-state="idle" data-link="down">
-<div id="notice"><div><h2 style="color:var(--amber)">NO ACCESS TOKEN</h2><p>Open the link from <b>/hud link</b> in Discord.<br>It contains <code>?token=…</code></p></div></div>
-<div class="app">
+<body data-state="idle" data-link="down" data-view="desk">
+<div class="shell">
   <header class="bar">
-    <canvas id="orb-mini" width="120" height="120"></canvas>
-    <h1>THEO</h1><span class="pill" id="stateword">idle</span><span class="where" id="where">standby</span>
-    <div id="activity"></div>
-    <div class="tools"><button id="btn-tidy" title="Arrange the windows neatly">Tidy</button><button id="btn-side" title="Show or hide the side panel">Panel</button></div>
+    <canvas id="orb-mini" width="120" height="120" aria-hidden="true"></canvas>
+    <div class="brand"><h1>THEO</h1><span class="pill" id="stateword">idle</span></div>
+    <div id="activity" aria-live="polite"></div>
+    <button class="kbd" id="btn-palette" title="Command palette (Ctrl/⌘ K)"><span>Commands</span><kbd>Ctrl K</kbd></button>
+    <div class="who" id="who" title="You are logged in as this Discord user"><span class="avatar" id="who-ico">?</span><span id="who-name">…</span><small id="who-level"></small>
+      <button class="mini" id="btn-logout" title="Log out of this browser">Log out</button></div>
     <span class="link" id="link">LINK DOWN</span>
   </header>
 
-  <aside id="side">
-    <div class="tabs" role="tablist"><button role="tab" id="tab-call" aria-selected="true">Call</button><button role="tab" id="tab-mind" aria-selected="false">Mind</button></div>
-    <div class="tab on" id="pane-call">
-      <section><h2>In the call</h2><ul id="roster"></ul></section>
-      <section style="display:flex;flex-direction:column;min-height:0;flex:1"><h2>Transcript</h2><div id="feed"></div></section>
-    </div>
-    <div class="tab" id="pane-mind">
-      <section><div class="mood" id="mood">…<small id="moodnote"></small></div></section>
-      <section><h2>Vitals</h2><div class="bars" id="vitals"></div></section>
-      <section><h2>Goals</h2><ul class="goals" id="goals"></ul><div class="muted" id="nogoals">none yet</div></section>
-      <section><h2>Interests</h2><div class="chips" id="interests"></div></section>
-      <section><h2>Free time</h2><div id="life"></div></section>
-    </div>
-  </aside>
+  <nav class="rail" id="rail" aria-label="Views">
+    <button data-view="desk" aria-selected="true" title="Desk: windows Theo and you can use"><i>◫</i><span>Desk</span></button>
+    <button data-view="call" aria-selected="false" title="The call"><i>◉</i><span>Call</span></button>
+    <button data-view="mind" aria-selected="false" title="Her inner life"><i>✦</i><span>Mind</span></button>
+    <button data-view="debug" aria-selected="false" id="rail-debug" hidden title="Debug console (admins)"><i>⌘</i><span>Debug</span></button>
+    <div class="spacer"></div>
+    <button id="rail-scenes" title="Saved scenes"><i>▤</i><span>Scenes</span></button>
+  </nav>
 
-  <main id="deskwrap">
-    <div id="desk"></div>
-    <div id="empty"><div><canvas id="orb" width="900" height="900"></canvas><p id="hint">Ask me to look something up, build something, or just talk.</p></div></div>
-    <div id="caption"></div>
+  <main class="stage">
+    <section class="view on" id="view-desk">
+      <div class="deskbar" id="deskbar">
+        <button class="mini" id="btn-tile">Tile</button><button class="mini" id="btn-cascade">Cascade</button>
+        <button class="mini" id="btn-tidy">Tidy</button><button class="mini" id="btn-closeall">Clear</button>
+        <span class="grow"></span><span class="muted" id="wincount"></span>
+      </div>
+      <div id="deskwrap" class="scene-aurora">
+        <div id="desk"></div>
+        <div id="empty"><div><canvas id="orb" width="900" height="900" aria-hidden="true"></canvas>
+          <p id="hint">Ask me to look something up, build a dashboard, or just talk.</p></div></div>
+        <div id="caption" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-call">
+      <div class="callgrid">
+        <div class="card"><h2>In the call</h2><div id="roster" class="roster"></div></div>
+        <div class="card grow"><h2>Transcript</h2><div id="feed"></div></div>
+        <div class="card"><h2>Pipeline</h2><div id="stats" class="statgrid"></div></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-mind">
+      <div class="mindgrid">
+        <div class="card hero"><div class="mood" id="mood">…</div><div class="muted" id="moodnote"></div>
+          <div class="rings" id="vitals"></div></div>
+        <div class="card"><h2>Goals</h2><ul class="goals" id="goals"></ul><div class="muted" id="nogoals">none yet</div></div>
+        <div class="card"><h2>Interests</h2><div class="chips" id="interests"></div></div>
+        <div class="card grow"><h2>Free time</h2><div id="life"></div></div>
+      </div>
+    </section>
+
+    <section class="view" id="view-debug">
+      <div class="dbg">
+        <div class="dbg-top">
+          <div class="statcards" id="dbg-stats"></div>
+          <div class="dbg-actions" id="dbg-actions"></div>
+        </div>
+        <div class="dbg-filters" id="dbg-filters"></div>
+        <div class="dbg-main">
+          <div class="dbg-list" id="dbg-list" role="log"></div>
+          <aside class="dbg-detail card"><h2>Inspector</h2><div id="dbg-detail" class="muted">Select an event.</div></aside>
+        </div>
+      </div>
+    </section>
   </main>
 
   <form class="comp" id="composer" autocomplete="off">
-    <input id="say" type="text" maxlength="500" placeholder="Type to Theo…   (/open example.com opens a page on the desk)" aria-label="Message to Theo">
+    <input id="say" type="text" maxlength="500" placeholder="Type to Theo…   /open example.com · /theme · /tile · Ctrl K for everything" aria-label="Message to Theo">
     <button type="submit">Send</button>
-    <div id="stats"></div>
   </form>
 </div>
-<script>
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const params = new URLSearchParams(location.search);
-  let token = params.get("token") || sessionStorage.getItem("theo-hud-token") || "";
-  if (params.get("token")) { sessionStorage.setItem("theo-hud-token", token); history.replaceState(null, "", location.pathname + (params.get("guild") ? "?guild=" + params.get("guild") : "")); }
-  const guild = params.get("guild") || "";
-  if (!token) $("notice").classList.add("on");
-
-  const S = { state: "idle", level: 0, target: 0, t: 0 };
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const narrow = () => matchMedia("(max-width: 860px)").matches;
-  const el = (tag, cls, s) => { const e = document.createElement(tag); if (cls) e.className = cls; if (s != null) e.textContent = s; return e; };
-  const safeUrl = (u) => { try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") ? x.href : ""; } catch (_) { return ""; } };
-  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (_) { return ""; } };
-  const ago = (ts) => { const s = Math.max(0, Date.now() / 1000 - ts); return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " d ago"; };
-  let ws = null;
-  const send = (obj) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
-
-  function setState(s) { S.state = s; document.body.dataset.state = s; $("stateword").textContent = s; }
-  function setLink(up) { document.body.dataset.link = up ? "up" : "down"; $("link").textContent = up ? "LINK ONLINE" : "LINK DOWN"; }
-
-  // ------------------------------------------------------------------ call side
-  function roster(members) {
-    const ul = $("roster"); ul.replaceChildren();
-    (members || []).forEach(m => { const li = el("li", m.bot ? "bot" : ""); li.dataset.id = m.id; li.append(el("span", "dot"), el("span", "", m.name)); ul.append(li); });
-    if (!(members || []).length) ul.append(el("li", "muted", "nobody yet"));
-  }
-  let capTimer = 0;
-  function caption(text) {
-    const c = $("caption"); c.textContent = text; c.classList.add("on"); clearTimeout(capTimer);
-    capTimer = setTimeout(() => c.classList.remove("on"), Math.min(14000, 3500 + text.length * 55));
-  }
-  function addLine(l) {
-    const feed = $("feed");
-    const d = el("div", "line " + (l.role === "theo" ? "theo" : "") + (l.to_theo === false ? " aside" : ""));
-    d.append(el("div", "who", l.who + (l.to_theo === false && l.role !== "theo" ? "  ·  not to me" : "")), el("div", "t", l.text));
-    feed.append(d); while (feed.children.length > 60) feed.firstChild.remove(); feed.scrollTop = feed.scrollHeight;
-    if (l.role === "theo") caption(l.text);
-    if (l.role !== "theo" && l.to_theo !== false) flashTalker(l.who);
-  }
-  function flashTalker(name) {
-    document.querySelectorAll("#roster li").forEach(li => { if (li.textContent === name) { li.classList.add("talking"); setTimeout(() => li.classList.remove("talking"), 1800); } });
-  }
-  function stats(s) {
-    const f = $("stats"); f.replaceChildren();
-    Object.entries(s || {}).forEach(([k, v]) => { const sp = el("span", "", k.toUpperCase() + " "); sp.append(el("b", "", String(v))); f.append(sp); });
-  }
-  function loadGuild(h) {
-    h = h || {};
-    $("where").textContent = h.active ? h.channel : "standby";
-    setState(h.state || "idle"); roster(h.members); stats(h.stats);
-    $("feed").replaceChildren(); (h.transcript || []).forEach(addLine);
-  }
-
-  // ------------------------------------------------------------------ mind
-  const ICON = { explore: "🔎", read: "📖", think: "💭", write: "✎", build: "🛠", goal: "🎯", rest: "☾", say: "🗣", note: "✦", error: "!" };
-  function mind(m) {
-    m = m || {};
-    $("mood").firstChild.textContent = m.mood ? m.mood : "…";
-    $("moodnote").textContent = m.paused ? "paused" : "";
-    const v = $("vitals"); v.replaceChildren();
-    Object.entries(m.vitals || {}).forEach(([k, x]) => {
-      const r = el("div", "vital"); const bar = el("i"); const fill = el("b"); fill.style.width = Math.round(Math.max(0, Math.min(1, x)) * 100) + "%"; bar.append(fill);
-      r.append(el("span", "", k), bar, el("span", "", Math.round(x * 100))); v.append(r);
-    });
-    const g = $("goals"); g.replaceChildren(); (m.goals || []).forEach(x => g.append(el("li", "", x.text || String(x)))); $("nogoals").style.display = (m.goals || []).length ? "none" : "block";
-    const i = $("interests"); i.replaceChildren(); (m.interests || []).slice(0, 14).forEach(x => i.append(el("span", "chip", x.topic || String(x))));
-    const a = $("activity"); a.replaceChildren();
-    if (m.activity) { a.append(el("b", "", "● "), document.createTextNode(m.activity)); }
-    if (m.feed) { $("life").replaceChildren(); m.feed.slice(-14).forEach(lifeEvent); }
-  }
-  function lifeEvent(e) {
-    const box = $("life"), row = el("div", "event");
-    const body = el("div", ""); body.append(document.createTextNode(e.text), el("small", "", ago(e.ts)));
-    row.append(el("span", "", ICON[e.kind] || "·"), body); box.prepend(row);
-    while (box.children.length > 14) box.lastChild.remove();
-  }
-
-  // ------------------------------------------------------------------ desk
-  const deskEl = $("desk");
-  const wins = new Map();            // id -> { el, w, mode }
-  const ICONS = { text: "¶", list: "☰", code: "‹›", metric: "#", chart: "▥", html: "◈", page: "◎", frame: "▣", links: "⌕" };
-  const SIZES = { text: [360, 260], list: [340, 280], code: [500, 300], metric: [240, 170], chart: [400, 300], html: [540, 440], page: [580, 520], frame: [680, 500], links: [460, 360] };
-  let layout = {}; try { layout = JSON.parse(localStorage.getItem("theo-hud-layout") || "{}"); } catch (_) {}
-  const saveLayout = () => { try { localStorage.setItem("theo-hud-layout", JSON.stringify(layout)); } catch (_) {} };
-  let zTop = 10;
-
-  function rects() { return [...wins.values()].filter(x => !x.el.classList.contains("max")).map(x => ({ x: x.el.offsetLeft, y: x.el.offsetTop, w: x.el.offsetWidth, h: x.el.offsetHeight })); }
-  function findSpot(w, h, taken) {
-    const W = deskEl.clientWidth || 1200, H = deskEl.clientHeight || 700, m = 10;
-    for (let y = m; y + Math.min(h, H) <= H; y += 24) for (let x = m; x + Math.min(w, W) <= W; x += 24) {
-      if (!taken.some(r => x < r.x + r.w + m && x + w + m > r.x && y < r.y + r.h + m && y + h + m > r.y)) return { x, y };
-    }
-    const n = taken.length; return { x: m + (n * 28) % Math.max(60, W - w), y: m + (n * 28) % Math.max(60, H - h) };
-  }
-  function place(rec, w, h) {
-    const lay = layout[rec.w.id];
-    const W = deskEl.clientWidth || 1200, H = deskEl.clientHeight || 700;
-    let r = lay || null;
-    if (!r) { const [dw, dh] = SIZES[rec.w.kind] || [380, 280]; w = Math.min(dw, W - 20); h = Math.min(dh, H - 20); r = { ...findSpot(w, h, rects()), w, h }; }
-    setRect(rec, r);
-  }
-  function setRect(rec, r) {
-    const s = rec.el.style; s.left = Math.round(r.x) + "px"; s.top = Math.round(r.y) + "px"; s.width = Math.round(r.w) + "px"; s.height = Math.round(r.h) + "px";
-  }
-  function front(rec) { rec.el.style.zIndex = ++zTop; }
-  function remember(rec) { layout[rec.w.id] = { x: rec.el.offsetLeft, y: rec.el.offsetTop, w: rec.el.offsetWidth, h: rec.el.offsetHeight }; saveLayout(); }
-
-  function drag(rec, header) {
-    header.addEventListener("pointerdown", (ev) => {
-      if (narrow() || ev.target.closest("button") || rec.el.classList.contains("max")) return;
-      front(rec); header.setPointerCapture(ev.pointerId); header.style.cursor = "grabbing";
-      const sx = ev.clientX, sy = ev.clientY, ox = rec.el.offsetLeft, oy = rec.el.offsetTop;
-      const move = (e) => {
-        const W = deskEl.clientWidth, H = deskEl.clientHeight;
-        rec.el.style.left = Math.max(-rec.el.offsetWidth + 80, Math.min(W - 80, ox + e.clientX - sx)) + "px";
-        rec.el.style.top = Math.max(0, Math.min(H - 36, oy + e.clientY - sy)) + "px";
-      };
-      const up = () => { header.removeEventListener("pointermove", move); header.removeEventListener("pointerup", up); header.style.cursor = ""; remember(rec); };
-      header.addEventListener("pointermove", move); header.addEventListener("pointerup", up);
-    });
-  }
-  function resize(rec, grip) {
-    grip.addEventListener("pointerdown", (ev) => {
-      front(rec); grip.setPointerCapture(ev.pointerId); ev.preventDefault();
-      const sx = ev.clientX, sy = ev.clientY, ow = rec.el.offsetWidth, oh = rec.el.offsetHeight;
-      const move = (e) => { rec.el.style.width = Math.max(220, ow + e.clientX - sx) + "px"; rec.el.style.height = Math.max(130, oh + e.clientY - sy) + "px"; };
-      const up = () => { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); remember(rec); };
-      grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up);
-    });
-  }
-
-  function makeWindow(w) {
-    const root = el("section", "win"); root.dataset.id = w.id; root.setAttribute("aria-label", w.title);
-    const head = el("header"), ico = el("span", "ico"), ttl = el("span", "ttl");
-    const pin = el("button", "", "⚲"), max = el("button", "", "⤢"), x = el("button", "", "✕");
-    pin.title = "Keep this window (it will not be replaced to make room)"; pin.setAttribute("aria-label", "Pin window");
-    max.title = "Fill the desk"; max.setAttribute("aria-label", "Maximize window");
-    x.title = "Close"; x.setAttribute("aria-label", "Close window");
-    head.append(ico, ttl, pin, max, x);
-    const body = el("div", "body"), grip = el("div", "grip");
-    root.append(head, body, grip);
-    const rec = { el: root, w, ttl, ico, body, pin };
-    pin.onclick = () => send({ type: "pin", id: rec.w.id, pinned: !rec.w.pinned });
-    max.onclick = () => { root.classList.toggle("max"); front(rec); };
-    head.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) max.onclick(); });
-    x.onclick = () => { send({ type: "close", id: rec.w.id }); removeWindow(rec.w.id); };
-    root.addEventListener("pointerdown", () => front(rec));
-    drag(rec, head); resize(rec, grip);
-    return rec;
-  }
-
-  function fill(rec) {
-    const w = rec.w, b = rec.body; b.replaceChildren(); b.className = "body";
-    rec.ico.textContent = ICONS[w.kind] || "¶"; rec.ttl.textContent = w.title; rec.el.setAttribute("aria-label", w.title);
-    rec.el.classList.toggle("by-you", w.by === "you"); rec.pin.classList.toggle("on", !!w.pinned);
-    const lines = (w.body || "").split("\n");
-    switch (w.kind) {
-      case "list": { const ul = el("ul", "items"); lines.filter(l => l.trim()).forEach(l => ul.append(el("li", "", l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "")))); b.append(ul); break; }
-      case "code": { const pre = el("pre", "code", w.body || ""); b.append(pre); break; }
-      case "metric": { const m = el("div", "metric", lines[0] || ""); if (lines[1]) m.append(el("small", "", lines.slice(1).join(" "))); b.append(m); break; }
-      case "chart": {
-        const pts = Array.isArray(w.data) ? w.data : [], max = Math.max(1e-9, ...pts.map(p => Math.abs(p.value)));
-        pts.forEach(p => { const r = el("div", "bar-row"), bar = el("i"), f = el("b"); f.style.width = Math.max(1, Math.round(Math.abs(p.value) / max * 100)) + "%"; bar.append(f);
-          r.append(el("span", "", p.label), bar, el("span", "", String(p.value) + (p.unit || ""))); b.append(r); });
-        break;
-      }
-      case "links": fillLinks(rec); break;
-      case "page": fillPage(rec); break;
-      case "frame": fillFrame(rec, safeUrl((w.data || {}).url)); break;
-      case "html": fillHtml(rec); break;
-      default: b.append(el("div", "pre", w.body || ""));
-    }
-  }
-
-  function fillLinks(rec) {
-    const b = rec.body; (Array.isArray(rec.w.data) ? rec.w.data : []).forEach(r => {
-      const u = safeUrl(r.url); if (!u) return;
-      const d = el("div", "hit"), a = el("a", "t", r.title || u); a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer";
-      const row = el("div", "u"), open = el("button", "mini", "read here"); open.onclick = () => send({ type: "open", url: u });
-      row.append(el("span", "", host(u)), open); d.append(a, row); if (r.snippet) d.append(el("p", "", r.snippet)); b.append(d);
-    });
-    if (!b.children.length) b.append(el("div", "muted", "no results"));
-  }
-  function fillPage(rec) {
-    const d = rec.w.data || {}, b = rec.body; b.classList.add("flush");
-    const bar = el("div", "toolbar"), url = el("span", "url", d.url || ""), mk = (t) => { const x = el("button", "mini", t); x.setAttribute("aria-pressed", "false"); return x; };
-    const rd = mk("Reader"), lv = mk("Live"), ext = el("a", "mini", "↗"); const eu = safeUrl(d.url);
-    if (eu) { ext.href = eu; ext.target = "_blank"; ext.rel = "noopener noreferrer"; ext.title = "Open in a new tab"; ext.style.textDecoration = "none"; }
-    bar.append(url, rd, lv, ext);
-    const view = el("div"); view.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0";
-    b.append(bar, view);
-    const reader = () => {
-      rd.setAttribute("aria-pressed", "true"); lv.setAttribute("aria-pressed", "false"); view.replaceChildren();
-      const r = el("div", "reader"); let list = null;
-      (d.blocks || []).forEach(k => {
-        if (k.t !== "li") list = null;
-        if (k.t === "h") r.append(el(k.l <= 1 ? "h3" : k.l === 2 ? "h4" : "h5", "", k.x));
-        else if (k.t === "li") { if (!list) { list = el("ul"); r.append(list); } list.append(el("li", "", k.x)); }
-        else if (k.t === "q") r.append(el("q", "", k.x));
-        else if (k.t === "code") r.append(el("pre", "", k.x));
-        else if (k.t === "row") r.append(el("div", "row", k.x));
-        else r.append(el("p", "", k.x));
-      });
-      if (d.truncated) r.append(el("p", "muted", "…the page continues; open it live or in a tab for the rest."));
-      const links = (d.links || []).filter(l => safeUrl(l.url));
-      if (links.length) { const det = el("details"); det.append(el("summary", "", "Links on this page (" + links.length + ")"));
-        links.forEach(l => { const a = el("a", "", l.text); a.onclick = () => send({ type: "open", url: l.url }); a.title = l.url; det.append(a); }); r.append(det); }
-      view.append(r);
-    };
-    const live = () => {
-      if (!eu) return; lv.setAttribute("aria-pressed", "true"); rd.setAttribute("aria-pressed", "false"); view.replaceChildren();
-      const f = el("iframe"); f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); f.referrerPolicy = "no-referrer"; f.loading = "lazy"; f.src = eu; view.append(f);
-    };
-    rd.onclick = reader; lv.onclick = live; reader();
-  }
-  function fillFrame(rec, u) {
-    const b = rec.body; b.classList.add("flush");
-    const bar = el("div", "toolbar"), url = el("span", "url", u || "(invalid link)"), rd = el("button", "mini", "Reader view"), ext = el("a", "mini", "↗");
-    if (u) { ext.href = u; ext.target = "_blank"; ext.rel = "noopener noreferrer"; ext.style.textDecoration = "none"; rd.onclick = () => send({ type: "open", url: u }); }
-    bar.append(url, rd, ext); b.append(bar);
-    if (u) { const f = el("iframe"); f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); f.referrerPolicy = "no-referrer"; f.src = u; b.append(f); }
-  }
-  function fillHtml(rec) {
-    const b = rec.body; b.classList.add("flush");
-    const bar = el("div", "toolbar"), t = el("span", "url", "mini app · runs in a sandbox, no network"), rs = el("button", "mini", "Restart"), src = el("button", "mini", "Source");
-    src.setAttribute("aria-pressed", "false"); bar.append(t, rs, src); b.append(bar);
-    const holder = el("div"); holder.style.cssText = "flex:1;display:flex;flex-direction:column;min-height:0"; b.append(holder);
-    const run = () => { holder.replaceChildren(); const f = el("iframe", "dark"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = rec.w.body || ""; holder.append(f); src.setAttribute("aria-pressed", "false"); };
-    rs.onclick = run; src.onclick = () => { if (src.getAttribute("aria-pressed") === "true") return run(); src.setAttribute("aria-pressed", "true"); holder.replaceChildren(); const p = el("pre", "code", rec.w.body || ""); p.style.cssText = "flex:1;margin:0;padding:12px;overflow:auto"; holder.append(p); };
-    run();
-  }
-
-  function upsertWindow(w) {
-    let rec = wins.get(w.id);
-    if (!rec) { rec = makeWindow(w); wins.set(w.id, rec); deskEl.append(rec.el); rec.w = w; fill(rec); place(rec); front(rec); }
-    else { rec.w = w; fill(rec); }
-    updateEmpty();
-  }
-  function removeWindow(id) { const rec = wins.get(id); if (rec) { rec.el.remove(); wins.delete(id); delete layout[id]; saveLayout(); } updateEmpty(); }
-  function updateEmpty() { $("empty").classList.toggle("off", wins.size > 0); }
-  function loadDesk(list) {
-    const ids = new Set((list || []).map(w => w.id));
-    [...wins.keys()].forEach(id => { if (!ids.has(id)) removeWindow(id); });
-    (list || []).forEach(upsertWindow);
-    Object.keys(layout).forEach(k => { if (!ids.has(Number(k))) delete layout[k]; }); saveLayout();
-  }
-  function tidy() {
-    layout = {}; const placed = [];
-    [...wins.values()].forEach(rec => {
-      rec.el.classList.remove("max"); const [dw, dh] = SIZES[rec.w.kind] || [380, 280];
-      const W = deskEl.clientWidth || 1200, H = deskEl.clientHeight || 700, w = Math.min(dw, W - 20), h = Math.min(dh, H - 20);
-      const spot = findSpot(w, h, placed); placed.push({ ...spot, w, h }); setRect(rec, { ...spot, w, h }); remember(rec);
-    });
-  }
-
-  // ------------------------------------------------------------------ events
-  function load(snap) {
-    loadGuild(snap.hud); loadDesk(snap.desk); mind(snap.mind);
-  }
-  function onEvent(e) {
-    const d = e.data;
-    switch (e.type) {
-      case "snapshot": load(e); break;
-      case "session": loadGuild(d); break;
-      case "state": setState(d.state); break;
-      case "roster": roster(d.members); break;
-      case "line": addLine(d); break;
-      case "stats": stats(d); break;
-      case "window": upsertWindow(d); break;
-      case "window_close": removeWindow(d.id); break;
-      case "mind": mind(d); break;
-      case "life": lifeEvent(d); break;
-    }
-  }
-
-  function connect() {
-    if (!token) return;
-    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?token=" + encodeURIComponent(token) + (guild ? "&guild=" + guild : ""));
-    ws.onopen = () => { setLink(true); backoff = 1000; };
-    ws.onmessage = (m) => { try { onEvent(JSON.parse(m.data)); } catch (err) { console.error(err); } };
-    ws.onclose = (ev) => { setLink(false); if (ev.code === 1006 || ev.code === 1001) setTimeout(connect, backoff = Math.min(backoff * 1.6, 15000)); };
-  }
-  let backoff = 1000;
-
-  // ------------------------------------------------------------------ chrome
-  function tab(which) {
-    ["call", "mind"].forEach(n => { $("tab-" + n).setAttribute("aria-selected", String(n === which)); $("pane-" + n).classList.toggle("on", n === which); });
-  }
-  $("tab-call").onclick = () => tab("call"); $("tab-mind").onclick = () => tab("mind");
-  $("btn-tidy").onclick = tidy;
-  $("btn-side").onclick = () => document.body.classList.toggle("noside");
-  $("composer").addEventListener("submit", (ev) => {
-    ev.preventDefault(); const i = $("say"), t = i.value.trim(); if (!t) return;
-    const m = t.match(/^\/open\s+(\S+)/i);
-    if (m) { const u = /^[a-z]+:\/\//i.test(m[1]) ? m[1] : "https://" + m[1]; send({ type: "open", url: u }); }
-    else send({ type: "say", text: t });
-    i.value = "";
-  });
-
-  // ------------------------------------------------------------------ the orb
-  const cvBig = $("orb"), cvMini = $("orb-mini");
-  const color = () => getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#5ce1ff";
-  function orb(cv, t, col, big) {
-    const g = cv.getContext("2d"), W = cv.width, c = W / 2;
-    g.clearRect(0, 0, W, W); g.lineCap = "round"; g.strokeStyle = col; g.fillStyle = col;
-    const grd = g.createRadialGradient(c, c, 0, c, c, W * .2 * (1 + S.level));
-    grd.addColorStop(0, col + "cc"); grd.addColorStop(1, "transparent");
-    g.globalAlpha = .55 + S.level * .4; g.fillStyle = grd; g.beginPath(); g.arc(c, c, W * .22 * (1 + S.level), 0, 7); g.fill(); g.globalAlpha = 1;
-    const rings = big ? [[.46, 90, 1], [.40, 60, -1.4], [.33, 40, 2]] : [[.44, 24, 1]];
-    rings.forEach(([r, n, v]) => {
-      g.lineWidth = big ? 2 : 4; g.globalAlpha = .35 + .3 * S.level;
-      for (let k = 0; k < n; k++) {
-        const a = (k / n) * Math.PI * 2 + S.t * v, len = (k % 5 === 0 ? 22 : 10) * (big ? 1 : 1.6) * (1 + (S.state === "speaking" ? S.level * (.6 + .4 * Math.sin(k * 3 + t * 9)) : 0));
-        g.beginPath(); g.moveTo(c + Math.cos(a) * r * W, c + Math.sin(a) * r * W); g.lineTo(c + Math.cos(a) * (r * W - len), c + Math.sin(a) * (r * W - len)); g.stroke();
-      }
-    });
-    g.globalAlpha = .9; g.lineWidth = big ? 5 : 8;
-    for (let i = 0; i < (big ? 3 : 1); i++) {
-      const a0 = S.t * (2 + i) * (i % 2 ? -1 : 1) + i * 2.1, span = S.state === "thinking" ? 1.3 : .7;
-      g.beginPath(); g.arc(c, c, W * (.27 - i * .03), a0, a0 + span); g.stroke();
-    }
-  }
-  function frame(ts) {
-    const t = ts / 1000, col = color();
-    const speed = reduce ? .05 : ({ idle: .12, listening: .35, thinking: 1.6, speaking: .7 }[S.state] || .2);
-    S.t += speed * 0.016;
-    S.target = { idle: .05, listening: .22 + .06 * Math.sin(t * 2), thinking: .35, speaking: .45 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) }[S.state] || .1;
-    S.level += (S.target - S.level) * .08;
-    orb(cvMini, t, col, false); if (!$("empty").classList.contains("off")) orb(cvBig, t, col, true);
-    requestAnimationFrame(frame);
-  }
-  try { requestAnimationFrame(frame); } catch (_) {}
-  connect();
-  window.__theo = { onEvent, load, wins, tidy };   // handy for tests and debugging in the console
-})();
-</script>
+<div id="toasts" aria-live="polite"></div>
+<div id="palette" class="palette" hidden><div class="pal-box"><input id="pal-input" placeholder="Type a command…" aria-label="Command"><div id="pal-list" role="listbox"></div></div></div>
+<div id="scenes-menu" class="menu" hidden></div>
+<script src="/static/blocks.js"></script>
+<script src="/static/hud.js"></script>
 </body>
 </html>

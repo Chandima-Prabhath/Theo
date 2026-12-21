@@ -35,9 +35,11 @@ SHOWABLE_TOOLS = {
     "get_voice_channel_info": "Channel", "list_voices": "Voices", "list_channels": "Channels",
     "who_am_i": "Who you are",
 }
-KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links")
-LIMITS = {"text": 6000, "list": 4000, "code": 8000, "metric": 160, "chart": 2000, "html": 40000, "links": 4000}
-MAX_WINDOWS = 14
+KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links", "board")
+SIZES = ("s", "m", "l", "xl", "full")
+SLOTS = ("auto", "left", "right", "top", "bottom", "center")
+LIMITS = {"board": 0, "text": 6000, "list": 4000, "code": 8000, "metric": 160, "chart": 2000, "html": 40000, "links": 4000}
+MAX_WINDOWS = 16
 MAX_BODY = 600  # legacy panel() body cap
 
 _CHART_LINE = re.compile(r"^\s*(?P<label>.+?)\s*[:=]\s*(?P<value>-?\d+(?:[.,]\d+)?)\s*(?P<unit>%|[A-Za-z]{0,6})\s*$")
@@ -62,6 +64,8 @@ class Desk:
         self.path = path or None
         self._ids = itertools.count(1)
         self.windows: dict[int, dict] = {}
+        self.scenes: dict[str, list[dict]] = {}  # named layouts she can bring back
+        self.ui: dict[str, Any] = {"accent": "", "scene": "", "density": ""}
         self.load()
 
     # ------------------------------------------------------------ persistence
@@ -77,6 +81,10 @@ class Desk:
         except (OSError, ValueError):
             log.warning("could not read the desk file %s; starting with an empty desk", self.path)
             return
+        if isinstance(rows, dict):  # newer format: windows + scenes + look
+            self.scenes = {k: v for k, v in (rows.get("scenes") or {}).items() if isinstance(v, list)}
+            self.ui.update({k: v for k, v in (rows.get("ui") or {}).items() if k in self.ui and isinstance(v, str)})
+            rows = rows.get("windows") or []
         for w in rows if isinstance(rows, list) else []:
             if isinstance(w, dict) and w.get("kind") in KINDS and isinstance(w.get("id"), int):
                 self.windows[w["id"]] = w
@@ -88,7 +96,7 @@ class Desk:
         try:
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(self.path)), prefix=".desk-")
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(list(self.windows.values()), f)
+                json.dump({"windows": list(self.windows.values()), "scenes": self.scenes, "ui": self.ui}, f)
             os.replace(tmp, self.path)
         except OSError:
             log.warning("could not save the desk to %s", self.path, exc_info=True)
@@ -96,7 +104,7 @@ class Desk:
     # ---------------------------------------------------------------- windows
 
     def put(self, kind: str, title: str, body: str = "", *, data: Any = None, key: str = "",
-            by: str = "theo", pinned: bool = False) -> dict:
+            by: str = "theo", pinned: bool = False, size: str = "", slot: str = "") -> dict:
         kind = kind if kind in KINDS else "text"
         title = " ".join(str(title or "").split())[:60] or "Note"
         if kind == "chart" and data is None:
@@ -107,7 +115,9 @@ class Desk:
         existing = next((w for w in self.windows.values() if key and w.get("key") == key), None)
         wid = existing["id"] if existing else next(self._ids)
         win = {"id": wid, "key": key, "kind": kind, "title": title, "body": body, "data": data, "by": by,
-               "pinned": pinned or bool(existing and existing.get("pinned")), "ts": time.time()}
+               "pinned": pinned or bool(existing and existing.get("pinned")), "ts": time.time(),
+               "size": size if size in SIZES else (existing or {}).get("size", ""),
+               "slot": slot if slot in SLOTS else (existing or {}).get("slot", "")}
         self.windows.pop(wid, None)  # re-insert at the end: newest windows sort last
         self.windows[wid] = win
         while len(self.windows) > MAX_WINDOWS:  # evict the oldest window that is not pinned
@@ -146,6 +156,30 @@ class Desk:
     def snapshot(self) -> list[dict]:
         return list(self.windows.values())
 
+    def find(self, key: str) -> dict | None:
+        return next((w for w in self.windows.values() if key and (w.get("key") == key or w["title"].lower() == key.lower())), None)
+
+    def save_scene(self, name: str) -> int:
+        name = name.strip().lower()[:30]
+        self.scenes[name] = [dict(w) for w in self.windows.values()]
+        while len(self.scenes) > 12:
+            self.scenes.pop(next(iter(self.scenes)))
+        self.save()
+        return len(self.scenes[name])
+
+    def load_scene(self, name: str) -> bool:
+        rows = self.scenes.get(name.strip().lower())
+        if rows is None:
+            return False
+        keep = {i: w for i, w in self.windows.items() if w.get("pinned")}
+        self.windows = dict(keep)
+        for w in rows:
+            if w["id"] not in self.windows:
+                self.windows[w["id"]] = dict(w)
+        self._ids = itertools.count(max(self.windows, default=0) + 1)
+        self.save()
+        return True
+
 
 class GuildHud:
     def __init__(self) -> None:
@@ -167,30 +201,35 @@ class HudBus:
         self.desk = Desk(desk_path)
         self.mind: dict[str, Any] = {"activity": "", "vitals": {}, "mood": "", "goals": [], "interests": [], "paused": False}
         self.feed: deque[dict] = deque(maxlen=40)  # what Theo has been up to (journal-like events)
-        self._subs: set[tuple[asyncio.Queue, int | None]] = set()
+        self._subs: set[tuple[asyncio.Queue, int | None, bool]] = set()
+        self.debug_log: deque[dict] = deque(maxlen=400)  # for admins only: what the bot is doing inside
         self._ids = itertools.count(1)
         # set by the bot: what to do with things typed into the HUD page
-        self.on_say: Callable[[str], Awaitable[None]] | None = None
-        self.on_open: Callable[[str], Awaitable[None]] | None = None
+        self.on_say: Callable[..., Awaitable[None]] | None = None    # (text, principal)
+        self.on_open: Callable[..., Awaitable[None]] | None = None   # (url, principal)
+        self.on_admin: Callable[..., Awaitable[None]] | None = None  # (action, principal), admins only
 
     def _g(self, guild_id: int) -> GuildHud:
         return self.guilds.setdefault(guild_id, GuildHud())
 
     # ------------------------------------------------------------ subscribe
 
-    def subscribe(self, guild_id: int | None = None) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=200)
-        self._subs.add((q, guild_id))
+    def subscribe(self, guild_id: int | None = None, admin: bool = False) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=400)
+        self._subs.add((q, guild_id, admin))
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
-        self._subs = {(sq, g) for sq, g in self._subs if sq is not q}
+        self._subs = {t for t in self._subs if t[0] is not q}
 
-    def snapshot(self, guild_id: int | None = None) -> dict:
+    def snapshot(self, guild_id: int | None = None, admin: bool = False) -> dict:
         if guild_id is None:  # prefer the server with a live call
             live = [g for g, h in self.guilds.items() if h.active]
             guild_id = live[0] if live else next(iter(self.guilds), None)
-        common = {"desk": self.desk.snapshot(), "mind": self.mind_snapshot()}
+        common = {"desk": self.desk.snapshot(), "mind": self.mind_snapshot(), "ui": dict(self.desk.ui),
+                  "scenes": sorted(self.desk.scenes)}
+        if admin:
+            common["debug"] = list(self.debug_log)[-150:]
         if guild_id is None:
             return {"guild": None, "guilds": [], "hud": GuildHud().snapshot(), **common}
         return {"guild": guild_id, "guilds": [g for g, h in self.guilds.items() if h.active],
@@ -201,10 +240,12 @@ class HudBus:
 
     # -------------------------------------------------------------- publish
 
-    def _emit(self, guild_id: int, kind: str, data: dict) -> None:
+    def _emit(self, guild_id: int, kind: str, data: dict, *, admin_only: bool = False) -> None:
         """guild_id 0 means "not about one server" (desk, mind): every viewer gets it."""
         event = {"type": kind, "guild": guild_id, "data": data, "ts": time.time()}
-        for q, gid in list(self._subs):
+        for q, gid, is_admin in list(self._subs):
+            if admin_only and not is_admin:
+                continue
             if gid is None or gid == guild_id or guild_id == 0:
                 try:
                     q.put_nowait(event)
@@ -245,8 +286,8 @@ class HudBus:
     # ----------------------------------------------------------------- desk
 
     def window(self, kind: str, title: str, body: str = "", *, data: Any = None, key: str = "",
-               by: str = "theo", pinned: bool = False) -> dict:
-        win = self.desk.put(kind, title, body, data=data, key=key, by=by, pinned=pinned)
+               by: str = "theo", pinned: bool = False, size: str = "", slot: str = "") -> dict:
+        win = self.desk.put(kind, title, body, data=data, key=key, by=by, pinned=pinned, size=size, slot=slot)
         self._emit(0, "window", win)
         return win
 
@@ -277,6 +318,52 @@ class HudBus:
         """A finished tool call: show it if it is on the allow-list (one window per tool, updated in place)."""
         if name in SHOWABLE_TOOLS and result and not result.startswith("PERMISSION"):
             self.window("text", SHOWABLE_TOOLS[name], result[:MAX_BODY], key=f"tool:{name}")
+
+    # ------------------------------------------------- control of the screen
+
+    def layout(self, mode: str, key: str = "") -> None:
+        """tile / cascade / focus (one window big, others small) / tidy: the page arranges the windows."""
+        self._emit(0, "layout", {"mode": mode, "key": key})
+
+    def toast(self, text: str, tone: str = "info", title: str = "", ms: int = 6000) -> None:
+        self._emit(0, "toast", {"text": text[:300], "title": title[:60], "tone": tone, "ms": max(1500, min(30000, ms))})
+
+    def set_ui(self, **look: str) -> dict:
+        for k, v in look.items():
+            if k in self.desk.ui:
+                self.desk.ui[k] = v
+        self.desk.save()
+        self._emit(0, "ui", dict(self.desk.ui))
+        return dict(self.desk.ui)
+
+    def focus(self, key: str) -> bool:
+        w = self.desk.find(key)
+        if w:
+            self._emit(0, "focus", {"id": w["id"]})
+        return bool(w)
+
+    def view(self, tab: str) -> None:
+        self._emit(0, "view", {"tab": tab})
+
+    def scene_save(self, name: str) -> int:
+        n = self.desk.save_scene(name)
+        self._emit(0, "scenes", {"scenes": sorted(self.desk.scenes)})
+        return n
+
+    def scene_load(self, name: str) -> bool:
+        ok = self.desk.load_scene(name)
+        if ok:
+            self._emit(0, "desk", {"desk": self.desk.snapshot()})
+        return ok
+
+    # ---------------------------------------------------------------- debug
+
+    def debug(self, kind: str, title: str = "", **fields: Any) -> None:
+        """An internal event for the admin console: llm / tool / stt / tts / state / log / life / error."""
+        item = {"id": next(self._ids), "kind": kind, "title": str(title)[:200], "ts": time.time(), **fields}
+        self.debug_log.append(item)
+        if any(a for _, _, a in self._subs):
+            self._emit(0, "debug", item, admin_only=True)
 
     # ----------------------------------------------------------------- mind
 

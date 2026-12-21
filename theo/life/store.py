@@ -25,6 +25,7 @@ class LifeStore:
                 CREATE TABLE IF NOT EXISTS episodes(id INTEGER PRIMARY KEY, ts REAL, urge TEXT, tools TEXT,
                                                     reflection TEXT, seconds REAL, ok INTEGER, mood TEXT);
                 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE IF NOT EXISTS seen(id INTEGER PRIMARY KEY, kind TEXT, key TEXT, ts REAL);
                 """
             )
 
@@ -45,17 +46,40 @@ class LifeStore:
     def recent_journal(self, n: int = 5) -> list[dict]:
         return list(reversed(self._all("SELECT * FROM journal ORDER BY id DESC LIMIT ?", (n,))))
 
+    # what she has already looked at, so she does not do the same thing again
+    def saw(self, kind: str, key: str) -> None:
+        self._run("INSERT INTO seen(kind,key,ts) VALUES(?,?,?)", (kind, key.strip().lower()[:300], time.time()))
+
+    def recent_seen(self, kind: str, n: int = 12, hours: float = 72.0) -> list[str]:
+        rows = self._all("SELECT key FROM seen WHERE kind=? AND ts>=? ORDER BY id DESC LIMIT ?", (kind, time.time() - hours * 3600, n))
+        return [r["key"] for r in rows]
+
+    def recent_urges(self, n: int = 4) -> list[str]:
+        return [r["urge"] for r in self._all("SELECT urge FROM episodes ORDER BY id DESC LIMIT ?", (n,))]
+
     # interests
-    def add_interest(self, name: str) -> None:
-        name = name.strip().lower()[:60]
+    def add_interest(self, name: str) -> str:
+        """Add (or strengthen) an interest. Near-duplicates ("apple music replay 2026" vs "... features") merge
+        into the existing one; long phrases are shortened. Returns the stored name."""
+        name = " ".join(name.strip().lower().split())
+        name = " ".join(name.split()[:5])[:40]
         if not name:
-            return
+            return ""
         now = time.time()
+        words = set(name.split())
+        for row in self._all("SELECT name FROM interests"):
+            other = set(row["name"].split())
+            if words and other and len(words & other) / min(len(words), len(other)) >= 0.6:
+                self._run("UPDATE interests SET weight=weight+0.5,last=? WHERE name=?", (now, row["name"]))
+                return row["name"]
+        if self._all("SELECT COUNT(*) c FROM interests")[0]["c"] >= 30:
+            self._run("DELETE FROM interests WHERE name=(SELECT name FROM interests ORDER BY weight, last LIMIT 1)")
         self._run(
             "INSERT INTO interests(name,weight,added,last) VALUES(?,1,?,?) "
             "ON CONFLICT(name) DO UPDATE SET weight=weight+0.5,last=excluded.last",
             (name, now, now),
         )
+        return name
 
     def interests(self, n: int = 8) -> list[str]:
         return [r["name"] for r in self._all("SELECT name FROM interests ORDER BY weight DESC, last DESC LIMIT ?", (n,))]

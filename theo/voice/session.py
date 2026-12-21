@@ -30,6 +30,7 @@ from theo.llm.history import ConversationHistory
 from theo.llm.loop import SILENT_TOKEN, is_silent, run_llm_turn
 from theo.llm.tools import ToolContext, ToolRegistry
 from theo.voice.chunking import split_for_speech
+from theo.voice.spoken import speakable
 from theo.voice.router import sniff_ext, wav_filters
 from theo.voice.awareness import Addressing, RoomTracker, classify
 from theo.voice.dave import harden_decoder, install_dave_decrypt
@@ -362,7 +363,7 @@ class VoiceSession:
             return
 
         if typed:
-            level = min(level, Level.TRUSTED)  # the HUD page holds a token, not an identity: cap what it can do
+            # a typed HUD line comes from a logged-in Discord user (passport login), so it keeps their own level
             text, language = audio_f32, self.cfg.stt_language
         else:
             text, language = await asyncio.to_thread(self.stt.transcribe, audio_f32)
@@ -394,6 +395,9 @@ class VoiceSession:
         if life is not None and addressing is not Addressing.AMBIGUOUS:
             life.touch()  # someone is here: free time pauses, her social need is met
         line = self.tracker.record(member, text, to_theo=addressing is not Addressing.AMBIGUOUS)
+        if self.hud is not None:
+            self.hud.debug("stt", text[:160], who=member.display_name, language=language, level=level.label,
+                           addressing=getattr(addressing, "name", str(addressing)), typed=typed)
         if self.hud is not None and addressing is not Addressing.AMBIGUOUS:
             self.hud.line(self.guild.id, member.display_name, text)
         if addressing is Addressing.DIRECT:
@@ -562,52 +566,86 @@ class VoiceSession:
     # ------------------------------------------------------------------- TTS
 
     async def speak(self, text: str, language: str | None = None) -> None:
-        """Speak ``text``. It is cut into sentences; the first one starts playing as
-        soon as it is synthesized while the rest are still being generated."""
+        """Speak ``text`` as plain spoken English.
+
+        Cleaned up for speech, cut into short chunks, and spoken with ONE engine for the whole
+        reply. The next chunk is already being made while the current one plays (at most one
+        ahead, so a small TTS server is never flooded), and Phonon audio starts playing from
+        its first bytes. Only if an engine fails outright does the rest move to the next one.
+        """
         if not self.voice:
             return
-        chunks = split_for_speech(text) or [text]
+        text = speakable(text)
+        chunks = split_for_speech(text)
+        if not chunks:
+            return
         t0 = time.monotonic()
         self._interrupted = False
-        jobs = [asyncio.ensure_future(self.tts.synthesize(c, language)) for c in chunks]
+        engines = self.tts.plan_reply(language)
+        engine = engines[0]
+        pending: dict[int, asyncio.Future] = {}
+
+        def begin(i: int):
+            if i < len(chunks) and i not in pending:
+                pending[i] = asyncio.ensure_future(self.tts.start_clip(chunks[i], language, engine))
+
         try:
-            for i, (chunk, job) in enumerate(zip(chunks, jobs)):
+            begin(0)
+            for i, chunk in enumerate(chunks):
                 if self._interrupted:
                     break
                 try:
-                    audio = await job
-                except Exception:  # noqa: BLE001
-                    log.exception("TTS failed for %r", chunk[:60])
-                    if i == 0:
-                        raise
-                    break
-                if not audio:
-                    log.warning("TTS produced no audio for %r", chunk[:60])
-                    continue
+                    clip = await pending.pop(i)
+                except Exception as exc:  # noqa: BLE001
+                    nxt = [e for e in engines if e != engine]
+                    log.warning("TTS %s failed on chunk %d (%s)", engine, i + 1, exc)
+                    if not nxt:
+                        if i == 0:
+                            raise
+                        break
+                    engine = nxt[0]  # the rest of this reply moves to the next engine
+                    for fut in pending.values():
+                        fut.cancel()
+                    pending.clear()
+                    log.info("rest of the reply continues on %s", engine)
+                    try:
+                        clip = await self.tts.start_clip(chunk, language, engine)
+                    except Exception:  # noqa: BLE001
+                        log.exception("fallback TTS failed too")
+                        break
+                begin(i + 1)  # make the next chunk while this one plays
                 if i == 0:
-                    engine = getattr(self.tts, "last_engine", None) or "tts"
-                    log.info("TTS first audio ready (%.1fs, %d KB, %s, %d chunk(s))",
-                             time.monotonic() - t0, len(audio) // 1024, engine, len(chunks))
-                await self._play_audio(audio, len(chunk))
+                    log.info("TTS first audio ready (%.1fs, %s, %d chunk(s))", time.monotonic() - t0, engine, len(chunks))
+                    if self.hud is not None:
+                        self.hud.debug("tts", f"{engine} · first audio {time.monotonic() - t0:.1f}s · {len(chunks)} chunk(s)",
+                                       engine=engine, seconds=round(time.monotonic() - t0, 2), chunks=chunks,
+                                       streamed=not isinstance(clip, (bytes, bytearray)))
+                await self._play_audio(clip, len(chunk))
         finally:
-            for job in jobs:
-                if not job.done():
-                    job.cancel()
+            for fut in pending.values():
+                fut.cancel()
 
-    async def _play_audio(self, audio: bytes, text_len: int) -> None:
-        fd, path = tempfile.mkstemp(suffix=sniff_ext(audio), prefix="theo_")
-        os.close(fd)
+    async def _play_audio(self, audio, text_len: int) -> None:
+        """Play bytes (a finished clip) or an ``AudioStream`` (audio still arriving)."""
+        streaming = not isinstance(audio, (bytes, bytearray))
+        path = None
         try:
-            with open(path, "wb") as f:
-                f.write(audio)
+            is_wav = True if streaming else audio[:4] == b"RIFF"
+            options = "-loglevel error"
+            if is_wav and (af := wav_filters(self.cfg)):  # Phonon: speed/volume are applied here
+                options += f" -af {af}"
+            if streaming:
+                source = discord.FFmpegPCMAudio(audio, pipe=True, options=options)
+            else:
+                fd, path = tempfile.mkstemp(suffix=sniff_ext(audio), prefix="theo_")
+                os.close(fd)
+                with open(path, "wb") as f:
+                    f.write(audio)
+                source = discord.FFmpegPCMAudio(path, options=options)
             if self.voice.is_playing():
                 self.voice.stop_playing()
             if self.sink:
                 self.sink.reset_barge_in()
-            options = "-loglevel error"
-            if audio[:4] == b"RIFF" and (af := wav_filters(self.cfg)):  # Phonon: speed/volume are applied here
-                options += f" -af {af}"
-            source = discord.FFmpegPCMAudio(path, options=options)
             done = asyncio.Event()
 
             def _after(error):
@@ -628,10 +666,13 @@ class VoiceSession:
             finally:
                 self._speaking = False
         finally:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            if streaming:
+                audio.close()
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ misc
 

@@ -1,35 +1,88 @@
-// Loads the real hud.html in jsdom with a fake WebSocket and drives it with server events.
+// Loads the real HUD (html + blocks.js + hud.js) in jsdom with a fake WebSocket and drives it with server events.
 import { createRequire } from "module";
 import fs from "fs";
+import path from "path";
 const require = createRequire(process.env.JSDOM_DIR + "/");
 const { JSDOM } = require("jsdom");
-const html = fs.readFileSync(process.argv[2], "utf8");
+const dir = process.argv[2];
+const html = fs.readFileSync(path.join(dir, "hud.html"), "utf8");
 const sent = [];
-const dom = new JSDOM(html, { url: "http://127.0.0.1:8765/?token=abc", runScripts: "dangerously", pretendToBeVisual: true,
-  beforeParse(w) {
-    w.matchMedia = (q) => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-    w.WebSocket = class { constructor() { this.readyState = 1; setTimeout(() => this.onopen && this.onopen(), 0); } send(m) { sent.push(JSON.parse(m)); } };
-    w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true });
-  } });
-const w = dom.window, d = w.document, T = w.__theo;
+const dom = new JSDOM(html, { url: "http://127.0.0.1:8765/", runScripts: "outside-only", pretendToBeVisual: true });
+const w = dom.window, d = w.document;
+w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+w.WebSocket = class { constructor() { this.readyState = 1; setTimeout(() => this.onopen && this.onopen(), 0); } send(m) { sent.push(JSON.parse(m)); } close() {} };
+w.fetch = () => Promise.resolve({ status: 200 });
+w.HTMLCanvasElement.prototype.getContext = () => new Proxy({}, { get: () => () => ({ addColorStop() {} }), set: () => true });
+w.eval(fs.readFileSync(path.join(dir, "blocks.js"), "utf8"));
+w.eval(fs.readFileSync(path.join(dir, "hud.js"), "utf8"));
+const T = w.__theo;
 let fail = 0; const ok = (c, m) => { if (!c) { fail++; console.log("FAIL", m); } };
 await new Promise(r => setTimeout(r, 20));
 ok(d.body.dataset.link === "up", "link comes up");
-ok(d.getElementById("notice").className.indexOf("on") < 0, "no notice with token");
 
-T.onEvent({ type: "snapshot", hud: { active: true, channel: "General", state: "listening", members: [{ id: 1, name: "Sam" }], transcript: [{ who: "Sam", text: "hi", role: "user" }], stats: {} },
+const ME = { name: "Alex", label: "member", level: 2, admin: false, id: "1" };
+T.onEvent({ type: "snapshot", me: ME, ui: { accent: "#ff7ac6", scene: "grid" }, scenes: ["study"],
+  hud: { active: true, channel: "General", state: "listening", members: [{ id: 1, name: "Sam" }], transcript: [{ who: "Sam", text: "hi", role: "user" }], stats: { llm: "nim" } },
   desk: [{ id: 1, kind: "text", title: "<img src=x onerror=alert(1)>", body: "<b>not bold</b>", data: null, by: "theo", pinned: false },
          { id: 2, kind: "chart", title: "Chart", body: "", data: [{ label: "a", value: 3, unit: "" }, { label: "b", value: 6, unit: "%" }] }],
-  mind: { mood: "curious", vitals: { energy: .7 }, goals: [{ text: "learn about tides" }], interests: [{ topic: "octopuses" }], activity: "reading about tides", feed: [{ kind: "read", text: "Read a page", ts: Date.now() / 1000 }] } });
+  mind: { mood: "curious", vitals: { energy: .7, curiosity: .4 }, goals: [{ text: "learn about tides" }], interests: ["octopuses"], activity: "reading about tides", feed: [{ kind: "read", text: "Read a page", ts: Date.now() / 1000 }] } });
+ok(d.getElementById("who-name").textContent === "Alex" && d.getElementById("who-level").textContent === "member", "who am I");
+ok(d.getElementById("rail-debug").hidden, "debug tab hidden for non-admins");
+ok(d.getElementById("deskwrap").className === "scene-grid", "scene from the server");
+ok(d.body.style.getPropertyValue("--accent") === "#ff7ac6", "accent from the server");
 ok(d.querySelectorAll(".win").length === 2, "two windows");
 ok(d.querySelector(".win .ttl").textContent.includes("<img"), "title kept as text");
 ok(!d.querySelector(".win img") && d.querySelector(".win .pre").textContent === "<b>not bold</b>", "no html injection");
 ok(d.querySelectorAll(".bar-row").length === 2, "chart bars");
-ok(d.getElementById("where").textContent === "General" && d.querySelectorAll("#roster li").length === 1, "call state");
-ok(d.getElementById("mood").firstChild.textContent === "curious" && d.querySelectorAll("#goals li").length === 1 && d.querySelectorAll(".chip").length === 1, "mind panel");
+ok(d.querySelectorAll(".person").length === 1, "roster");
+ok(d.getElementById("mood").textContent === "curious" && d.querySelectorAll("#goals li").length === 1 && d.querySelectorAll("#interests .chip").length === 1 && d.querySelectorAll(".ring").length === 2, "mind view");
 ok(d.getElementById("activity").textContent.includes("reading about tides"), "activity ticker");
 ok(d.getElementById("empty").classList.contains("off"), "empty state hidden");
 
+// ---- boards made of blocks
+const board = [
+  { type: "heading", text: "Hi <b>there</b>", level: 1 },
+  { type: "text", text: "plain **bold** and `code` <img src=x onerror=alert(1)>" },
+  { type: "columns", cols: 2, children: [{ type: "stat", label: "Temp", value: "31", unit: "C", delta: "+2", tone: "neutral" }, { type: "gauge", label: "Mood", value: 70, max: 100 }] },
+  { type: "chart", kind: "bar", labels: ["a", "b"], series: [{ name: "s", values: [1, 2] }] },
+  { type: "chart", kind: "pie", labels: ["a", "b"], series: [{ name: "s", values: [1, 3] }] },
+  { type: "chart", kind: "line", labels: ["a", "b", "c"], series: [{ name: "s", values: [1, 3, 2] }] },
+  { type: "table", columns: ["x", "y"], rows: [["1", "2"]] },
+  { type: "list", items: [{ text: "one", done: false }], checkable: true },
+  { type: "steps", items: [{ title: "Do it", text: "now", done: true }] },
+  { type: "timeline", items: [{ time: "9:00", title: "Wake" }] },
+  { type: "cards", items: [{ title: "Card", url: "https://example.com", image: "https://example.com/i.png", text: "t" }, { title: "Bad", url: "javascript:alert(1)", image: "javascript:alert(1)" }] },
+  { type: "callout", tone: "warn", title: "Careful", text: "hot" },
+  { type: "buttons", items: [{ label: "Yes", say: "I choose yes" }] },
+  { type: "input", label: "Name", prefix: "My name is", button: "Go" },
+  { type: "countdown", to: "2030-01-01T00:00:00Z", label: "Soon" },
+  { type: "tabs", tabs: [{ title: "A", blocks: [{ type: "text", text: "tab a" }] }, { title: "B", blocks: [{ type: "text", text: "tab b" }] }] },
+  { type: "html", html: "<h1>toy</h1>" },
+  { type: "nonsense" },
+];
+T.onEvent({ type: "window", data: { id: 9, kind: "board", title: "Board", body: "", by: "theo", pinned: false, size: "l", slot: "right", data: { blocks: board } } });
+const bw = d.querySelector('.win[data-id="9"]');
+ok(bw.querySelector("h1, .b-heading.h1").textContent === "Hi <b>there</b>" && !bw.querySelector(".b-heading b"), "heading is text");
+ok(bw.querySelector(".b-text strong").textContent === "bold" && bw.querySelector(".b-text code").textContent === "code" && !bw.querySelector(".b-text img"), "inline markup is parsed safely");
+ok(bw.querySelectorAll(".b-chart svg").length === 3 && bw.querySelector(".b-chart rect") && bw.querySelector(".b-chart polyline") && bw.querySelector(".b-chart path"), "bar, pie and line charts");
+ok(bw.querySelector(".b-stat .v").textContent.startsWith("31") && bw.querySelector(".b-gauge svg"), "stat and gauge inside columns");
+ok(bw.querySelectorAll(".b-table td").length === 2 && bw.querySelector(".b-steps li.done") && bw.querySelector(".b-timeline .e"), "table, steps, timeline");
+ok(bw.querySelectorAll(".b-card").length === 2 && bw.querySelectorAll(".b-card img").length === 1 && bw.querySelectorAll(".b-card a").length === 1, "cards drop javascript: urls");
+const li = bw.querySelector(".b-list.check li"); li.click(); ok(li.classList.contains("done"), "checkbox toggles");
+bw.querySelector(".b-btns button").click(); ok(sent.at(-1).type === "say" && sent.at(-1).text === "I choose yes", "button talks back");
+const form = bw.querySelector(".b-input"); form.querySelector("input").value = "Zed"; form.dispatchEvent(new w.Event("submit", { cancelable: true }));
+ok(sent.at(-1).text === "My name is Zed", "input talks back with its prefix");
+const tabs = bw.querySelectorAll(".b-tabs .tabbar button"); tabs[1].click(); ok(bw.querySelector(".b-tabs .blocks").textContent === "tab b", "tabs switch");
+ok(bw.querySelector(".b-frame iframe").getAttribute("sandbox") === "allow-scripts", "html block sandboxed");
+ok(bw.textContent.includes("unknown block"), "unknown block does not break the board");
+ok(T.wins.get(9).el.style.left !== "", "board placed");
+
+// ---- a block patch arrives as the same window with new blocks (update in place)
+const b2 = JSON.parse(JSON.stringify(board)); b2[2].children[0].value = "35";
+T.onEvent({ type: "window", data: { id: 9, kind: "board", title: "Board", body: "", by: "theo", pinned: false, data: { blocks: b2 } } });
+ok(d.querySelectorAll(".win").length === 3 && d.querySelector('.win[data-id="9"] .b-stat .v').textContent.startsWith("35"), "board updates in place");
+
+// ---- page / frame / html windows
 T.onEvent({ type: "window", data: { id: 3, kind: "page", title: "Page", body: "", by: "theo", pinned: false,
   data: { url: "https://example.com/a", title: "Page", blocks: [{ t: "h", l: 1, x: "Head" }, { t: "p", x: "Para" }, { t: "li", x: "one" }, { t: "li", x: "two" }],
           links: [{ text: "next", url: "https://example.com/b" }, { text: "evil", url: "javascript:alert(1)" }], truncated: false } } });
@@ -39,29 +92,60 @@ ok(page.querySelectorAll("details a").length === 1, "javascript: link dropped");
 page.querySelector("details a").onclick(); ok(sent.at(-1).type === "open" && sent.at(-1).url === "https://example.com/b", "link opens through the server");
 page.querySelectorAll(".toolbar button")[1].onclick(); const fr = page.querySelector("iframe");
 ok(fr && fr.getAttribute("sandbox").includes("allow-scripts") && fr.src === "https://example.com/a", "live frame");
-
 T.onEvent({ type: "window", data: { id: 4, kind: "html", title: "App", body: "<h1>hi</h1><script>1</script>", by: "theo", pinned: false } });
 const app = d.querySelector('.win[data-id="4"] iframe');
-ok(app.getAttribute("sandbox") === "allow-scripts", "playground is sandboxed without same-origin");
-ok(app.srcdoc.includes("<h1>hi</h1>"), "playground source");
+ok(app.getAttribute("sandbox") === "allow-scripts" && app.srcdoc.includes("<h1>hi</h1>"), "playground is sandboxed without same-origin");
 T.onEvent({ type: "window", data: { id: 5, kind: "frame", title: "f", body: "", data: { url: "javascript:alert(1)" }, by: "theo" } });
 ok(!d.querySelector('.win[data-id="5"] iframe'), "bad frame url refused");
 
-T.onEvent({ type: "window", data: { id: 1, kind: "text", title: "Updated", body: "new", by: "theo", pinned: true } });
-ok(d.querySelectorAll(".win").length === 5 && d.querySelector('.win[data-id="1"] .ttl').textContent === "Updated", "update in place");
+// ---- window controls
 d.querySelector('.win[data-id="2"] header button:last-child').click();
 ok(sent.at(-1).type === "close" && sent.at(-1).id === 2 && !d.querySelector('.win[data-id="2"]'), "close button");
 T.onEvent({ type: "window_close", data: { id: 3 } }); ok(!d.querySelector('.win[data-id="3"]'), "server close");
 
+// ---- the bot controls the screen
+T.onEvent({ type: "layout", data: { mode: "tile", key: "" } }); ok([...T.wins.values()].every(r => r.el.style.width), "tile layout");
+T.onEvent({ type: "layout", data: { mode: "focus", key: "" } }); ok(true, "focus layout runs");
+T.onEvent({ type: "layout", data: { mode: "cascade", key: "" } }); T.onEvent({ type: "layout", data: { mode: "tidy", key: "" } });
+T.onEvent({ type: "toast", data: { text: "Look at this", title: "Heads up", tone: "good", ms: 1000 } });
+ok(d.querySelector("#toasts .toast.good").textContent.includes("Look at this"), "toast");
+T.onEvent({ type: "ui", data: { accent: "#b6f35c", scene: "matrix" } });
+ok(d.getElementById("deskwrap").className === "scene-matrix" && d.body.style.getPropertyValue("--accent") === "#b6f35c", "theme change");
+T.onEvent({ type: "state", data: { state: "speaking" } }); ok(d.body.style.getPropertyValue("--accent") === "", "state colour wins while speaking");
+T.onEvent({ type: "state", data: { state: "idle" } });
+T.onEvent({ type: "focus", data: { id: 1 } }); ok(d.querySelector('.win[data-id="1"]').classList.contains("focus"), "focus highlight");
+T.onEvent({ type: "view", data: { tab: "mind" } }); ok(d.getElementById("view-mind").classList.contains("on"), "view switch");
+T.onEvent({ type: "view", data: { tab: "debug" } }); ok(!d.getElementById("view-debug").classList.contains("on"), "non-admins cannot open debug");
+T.view("desk");
+
+// ---- call + mind live events
 T.onEvent({ type: "line", data: { who: "Theo", text: "Hello there", role: "theo", to_theo: true } });
-ok(d.getElementById("caption").textContent === "Hello there" && d.getElementById("caption").classList.contains("on"), "caption");
+ok(d.getElementById("caption").textContent === "Hello there" && d.getElementById("caption").classList.contains("on") && d.querySelector("#feed .line.theo"), "caption and transcript");
 T.onEvent({ type: "life", data: { kind: "think", text: "Wondering", ts: Date.now() / 1000 } });
 ok(d.querySelector("#life .event").textContent.includes("Wondering"), "life event");
 
-const inp = d.getElementById("say"); inp.value = "hello theo"; d.getElementById("composer").dispatchEvent(new w.Event("submit", { cancelable: true }));
-ok(sent.at(-1).type === "say" && sent.at(-1).text === "hello theo" && inp.value === "", "say");
-inp.value = "/open example.org/x"; d.getElementById("composer").dispatchEvent(new w.Event("submit", { cancelable: true }));
-ok(sent.at(-1).type === "open" && sent.at(-1).url === "https://example.org/x", "/open");
-T.tidy(); ok(true, "tidy runs");
-T.onEvent({ type: "snapshot", hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win").length === 0 && !d.getElementById("empty").classList.contains("off"), "snapshot reconciles desk");
+// ---- composer + palette
+const inp = d.getElementById("say"), sub = () => d.getElementById("composer").dispatchEvent(new w.Event("submit", { cancelable: true }));
+inp.value = "hello theo"; sub(); ok(sent.at(-1).type === "say" && sent.at(-1).text === "hello theo" && inp.value === "", "say");
+inp.value = "/open example.org/x"; sub(); ok(sent.at(-1).type === "open" && sent.at(-1).url === "https://example.org/x", "/open");
+inp.value = "/scene save study"; sub(); ok(sent.at(-1).type === "scene" && sent.at(-1).action === "save" && sent.at(-1).name === "study", "/scene");
+inp.value = "/theme mint"; sub(); ok(d.body.style.getPropertyValue("--accent") === "#4df0b4", "/theme");
+d.getElementById("btn-palette").click(); ok(!d.getElementById("palette").hidden && d.querySelectorAll(".pal-item").length > 5, "palette opens");
+const pi = d.getElementById("pal-input"); pi.value = "load scene"; pi.dispatchEvent(new w.Event("input")); ok(d.querySelector(".pal-item").textContent.includes("study"), "palette lists scenes");
+d.querySelector(".pal-item").click(); ok(sent.at(-1).type === "scene" && sent.at(-1).action === "load" && d.getElementById("palette").hidden, "palette runs a command");
+
+// ---- admin: debug console
+T.onEvent({ type: "snapshot", me: { ...ME, admin: true, label: "admin" }, ui: {}, scenes: [], hud: {}, desk: [], mind: {},
+  debug: [{ id: 1, kind: "llm", title: "nim · 2.1s", ts: Date.now() / 1000, seconds: 2.1, system: "SYSTEM <b>PROMPT</b>", reply: "hello", tail: [{ role: "user", content: "hi" }] }] });
+ok(!d.getElementById("rail-debug").hidden, "debug tab visible for admins");
+ok(d.querySelectorAll("#dbg-list .drow").length === 1 && d.querySelectorAll("#dbg-stats .statcard").length === 5, "debug rows and stat cards");
+T.onEvent({ type: "debug", data: { id: 2, kind: "tool", title: "web_search", ts: Date.now() / 1000, seconds: .4, args: "{\"query\":\"x\"}", result: "ok" } });
+T.onEvent({ type: "debug", data: { id: 3, kind: "error", title: "boom", ts: Date.now() / 1000 } });
+ok(d.querySelectorAll("#dbg-list .drow").length === 3 && d.querySelector("#dbg-list .drow .k-error"), "live debug events, newest first");
+d.querySelector("#dbg-list .drow:last-child").click(); ok([...d.querySelectorAll("#dbg-detail pre")].some(p => p.textContent.includes("SYSTEM <b>PROMPT</b>")) && !d.querySelector("#dbg-detail b"), "inspector shows the prompt as text");
+[...d.querySelectorAll("#dbg-filters .mini")].find(b => b.textContent === "llm").click(); ok(d.querySelectorAll("#dbg-list .drow").length === 2, "filter by kind");
+[...d.querySelectorAll("#dbg-actions .mini")].find(b => b.textContent === "Pause free time").click(); ok(sent.at(-1).type === "admin" && sent.at(-1).action === "life_pause", "admin action");
+T.view("debug"); ok(d.getElementById("view-debug").classList.contains("on"), "debug view for admins");
+
+T.onEvent({ type: "snapshot", me: ME, hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win").length === 0 && !d.getElementById("empty").classList.contains("off"), "snapshot reconciles desk");
 console.log(fail ? fail + " failed" : "all ok"); process.exit(fail ? 1 : 0);

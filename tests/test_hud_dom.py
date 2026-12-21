@@ -20,6 +20,6 @@ def _jsdom_dir():
 
 @pytest.mark.skipif(not shutil.which("node") or not _jsdom_dir(), reason="needs node and jsdom")
 def test_hud_page_in_a_real_dom():
-    r = subprocess.run(["node", str(ROOT / "tests/js/hud_dom.test.mjs"), str(ROOT / "theo/hud/static/hud.html")],
+    r = subprocess.run(["node", str(ROOT / "tests/js/hud_dom.test.mjs"), str(ROOT / "theo/hud/static")],
                        env={**os.environ, "JSDOM_DIR": _jsdom_dir()}, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr

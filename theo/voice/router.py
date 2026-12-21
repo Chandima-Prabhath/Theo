@@ -185,6 +185,41 @@ class TTSRouter:
             return b""
         raise RuntimeError(f"all TTS engines failed: {last!r}")
 
+    # ---- one reply, one voice ---------------------------------------------
+
+    def plan_reply(self, language: str | None) -> list[str]:
+        """Engines for a whole reply, best first. Chosen once so a reply is not split across voices."""
+        return self._plan(language, None)
+
+    async def start_clip(self, text: str, language: str | None, engine: str):
+        """Begin making audio for one chunk with ``engine``.
+
+        Returns bytes (Edge) or an ``AudioStream`` that is already receiving audio (Phonon).
+        Raises if the engine cannot produce any. Phonon gets one retry; it is only put on
+        cooldown after two failures in a row, so a single slow chunk does not turn it off.
+        """
+        if engine == "phonon":
+            last: Exception | None = None
+            for _attempt in range(2):
+                stream = self.phonon.stream(text, self._phonon_choice())
+                ok = await asyncio.to_thread(stream.wait_first, self.cfg.phonon_timeout_s + 2)
+                if ok:
+                    self._phonon_fails = 0
+                    self._down_until.pop("phonon", None)
+                    self.last_engine, self.last_latency_s = "phonon", stream.first_byte_s
+                    return stream
+                stream.close()
+                last = stream.error or TimeoutError("no audio before the timeout")
+                log.warning("phonon chunk failed (%s)%s", last, "; retrying" if _attempt == 0 else "")
+            self._phonon_fails = getattr(self, "_phonon_fails", 0) + 1
+            if self._phonon_fails >= 2:
+                self._down_until["phonon"] = time.monotonic() + self.cfg.llm_cooldown_s
+            raise RuntimeError(f"phonon failed: {last!r}")
+        t0 = time.monotonic()
+        audio = await self.edge.synthesize(text, language)
+        self.last_engine, self.last_latency_s = "edge", time.monotonic() - t0
+        return audio
+
     # ---- status -----------------------------------------------------------
 
     def status_line(self) -> str:

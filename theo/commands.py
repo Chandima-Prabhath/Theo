@@ -524,16 +524,33 @@ class HudGroup(app_commands.Group):
         super().__init__(name="hud", description="Theo's live HUD screen", guild_only=True)
         self.bot = bot
 
-    @app_commands.command(name="link", description="Get the private link to the HUD web page")
-    @require(Level.ADMIN)
+    @app_commands.command(name="link", description="Get a one-time login link that opens the HUD as you")
+    @require(Level.MEMBER)
     async def link(self, interaction: discord.Interaction) -> None:
         if self.bot.hud_server is None:
             await interaction.response.send_message(
                 "The HUD is off. Set `HUD_ENABLED=true` in `.env` and restart me.", ephemeral=True)
             return
+        url = self.bot.hud_link(interaction.user, interaction.guild_id)
         await interaction.response.send_message(
-            f"**HUD link** (private: anyone with it can watch the live conversation)\n{self.bot.hud_link(interaction.guild_id)}\n"
-            "Open it in a browser, or share that window in a Discord call / use it as an OBS browser source.", ephemeral=True)
+            f"**Your HUD link** (only you can see this)\n{url}\n"
+            "It works **once** and expires in 2 minutes. Opening it logs the browser in as *you*, at your own "
+            "access level, so don't share it: use `/hud link` again for another device. "
+            "Share the browser tab into the call; the link itself isn't needed for that.", ephemeral=True)
+
+    @app_commands.command(name="revoke", description="Log everyone out of the HUD (or just one person)")
+    @require(Level.ADMIN)
+    async def revoke(self, interaction: discord.Interaction, member: Optional[discord.Member] = None) -> None:
+        n = self.bot.hud_auth.revoke(member.id if member else None)
+        await interaction.response.send_message(f"Ended {n} HUD session(s) and any unused links.", ephemeral=True)
+
+    @app_commands.command(name="who", description="Who is logged in to the HUD right now")
+    @require(Level.ADMIN)
+    async def who(self, interaction: discord.Interaction) -> None:
+        rows = self.bot.hud_auth.live_sessions()
+        text = "\n".join(f"{r['user']} ({r['level']}) · logged in {r['age_s'] // 60} min ago · idle {r['idle_s'] // 60} min"
+                         for r in rows) or "Nobody."
+        await interaction.response.send_message(text, ephemeral=True)
 
     @app_commands.command(name="start", description="Post a live HUD message in this channel")
     @require(Level.ADMIN)

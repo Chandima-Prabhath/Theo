@@ -6,7 +6,9 @@ it is then automatically advertised to the LLM and executed with a
 """
 from __future__ import annotations
 
+import json
 import logging
+import time
 import random
 import re
 from dataclasses import dataclass, field
@@ -97,16 +99,29 @@ class ToolRegistry:
                 f"is '{ctx.level.label}'. Tell them politely; a server admin can grant a role "
                 "access with /access."
             )
+        hud = getattr(ctx.bot, "hud", None)
+        t0 = time.monotonic()
         try:
             result = await fn(ctx, arguments or {})
             log.info("tool %s(%s) -> %s", name, arguments, (result or "")[:150])
-            hud = getattr(ctx.bot, "hud", None)
             if hud is not None:
                 hud.tool(getattr(ctx.guild, "id", None), name, result)
+                _debug_tool(hud, name, arguments, result, time.monotonic() - t0, ctx, ok=True)
             return result
         except Exception as exc:  # noqa: BLE001 - tools must not crash a turn
             log.exception("tool %s failed", name)
+            if hud is not None:
+                _debug_tool(hud, name, arguments, f"{exc.__class__.__name__}: {exc}", time.monotonic() - t0, ctx, ok=False)
             return f"ERROR: tool '{name}' failed: {exc}"
+
+
+def _debug_tool(hud, name: str, arguments: dict, result: str, seconds: float, ctx: "ToolContext", ok: bool) -> None:
+    try:
+        who = getattr(ctx.speaker, "display_name", None) or ("free time" if ctx.turn_id == -1 else "?")
+        hud.debug("tool" if ok else "error", name, args=json.dumps(arguments or {}, default=str)[:1500],
+                  result=str(result or "")[:2000], seconds=round(seconds, 2), who=who)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def build_default_registry() -> ToolRegistry:
@@ -626,9 +641,11 @@ def build_default_registry() -> ToolRegistry:
         return "It's on the screen now." + note
 
     from theo.life import tools as life_tools
+    from theo.llm import hud_tools
     from theo.llm import discord_tools, web_tools  # imported here: they need ToolRegistry from this module
 
     web_tools.register(registry)
     life_tools.register(registry)
+    hud_tools.register(registry)
     discord_tools.register(registry)
     return registry

@@ -1,23 +1,28 @@
-"""Tiny authenticated web server for the HUD page.
+"""The HUD web server: login by one-time passport, then a live page.
 
-  GET /            the HUD page (no secrets in it)
-  GET /ws?token=   live events (websocket); the page may also send a few small commands
-  GET /api/state   current snapshot (token required)
+  GET  /login?p=<passport>   interstitial page that names who the link is for (does not spend it)
+  POST /login                spends the passport, sets the session cookie, redirects to /
+  POST /logout               ends the session
+  GET  /                     the HUD (only with a session; otherwise a "get a link" page)
+  GET  /static/<file>        the page's own css/js (public; contains no secrets)
+  GET  /ws                   live events (websocket) for the session's Discord user
+  GET  /api/state            current snapshot (session required)
 
-The HUD shows live conversation, so: it is off unless HUD_ENABLED=true, binds to
-localhost unless you change HUD_HOST, needs the token for data, and refuses
-websocket connections from other web origins.
+See theo/hud/auth.py for the passport design. Everything the page sends back is a small
+JSON command; each one runs as the logged-in Discord user, at that user's access level:
 
-What the page may send back (everything else is ignored):
-  {"type": "close", "id": N}        close a desk window
-  {"type": "pin", "id": N, "pinned": bool}
-  {"type": "say", "text": "..."}    type to Theo (handled by the bot, at a capped access level)
-  {"type": "open", "url": "..."}    open a web page on the desk
+  {"type": "close", "id": N}  {"type": "pin", "id": N, "pinned": bool}      (members and up)
+  {"type": "say", "text": "..."}  {"type": "open", "url": "..."}            (members and up)
+  {"type": "admin", "action": "..."}                                         (admins only)
+
+The HUD shows live conversation, so it is off unless HUD_ENABLED=true, binds to localhost
+unless you change HUD_HOST (put it behind HTTPS if you do), and refuses cross-origin
+websockets and form posts.
 """
 from __future__ import annotations
 
 import asyncio
-import hmac
+import html
 import json
 import logging
 import time
@@ -26,34 +31,26 @@ from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
 
+from theo.hud.auth import HudAuth, Principal, Session
 from theo.hud.bus import HudBus
 
 log = logging.getLogger("theo.hud")
-PAGE = Path(__file__).with_name("static") / "hud.html"
+STATIC = Path(__file__).with_name("static")
+PAGE = STATIC / "hud.html"
+PUBLIC_FILES = {"hud.css", "hud.js", "blocks.js"}
+COOKIE = "theo_hud"
 # The desk shows web pages and small apps in sandboxed frames and pictures from the web, so frames
 # and images may come from https. Scripts and network calls stay locked to this page: a playground app
-# (an opaque-origin srcdoc frame) cannot call out, and cannot reach the token.
-CSP = ("default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+# (an opaque-origin srcdoc frame) cannot call out and cannot reach the session cookie (HttpOnly anyway).
+CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
        "connect-src 'self' ws: wss:; img-src 'self' https: data: blob:; frame-src https: http: data: blob:; "
-       "base-uri 'none'; form-action 'none'; object-src 'none'")
+       "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'self'")
+LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
 MAX_CLIENT_MSG = 4096
 SAY_EVERY_S = 0.6
-
-
-def authorized(request: web.Request, token: str) -> bool:
-    given = request.query.get("token", "")
-    auth = request.headers.get("Authorization", "")
-    if auth.lower().startswith("bearer "):
-        given = auth[7:].strip()
-    return bool(token) and hmac.compare_digest(given.encode(), token.encode())
-
-
-def origin_ok(request: web.Request) -> bool:
-    origin = request.headers.get("Origin")
-    if not origin:  # non-browser clients
-        return True
-    return urlparse(origin).netloc == request.host
-
+MEMBER_LEVEL = 2  # theo.access.Level.MEMBER
+ADMIN_ACTIONS = ("life_pause", "life_resume", "life_now", "clear_desk", "reset_chat", "reload_tts", "revoke_all")
 
 _TASKS: set = set()
 
@@ -65,49 +62,158 @@ def _spawn(coro, name: str) -> None:
     t.add_done_callback(_TASKS.discard)
 
 
-async def handle_command(bus: HudBus, cmd: dict) -> None:
-    """Act on one small command from the page (see the module docstring)."""
+def origin_ok(request: web.Request) -> bool:
+    origin = request.headers.get("Origin")
+    if not origin:  # non-browser clients, or same-origin GETs
+        return True
+    return urlparse(origin).netloc == request.host
+
+
+def _shell(title: str, body: str, status: int = 200) -> web.Response:
+    page = (
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        f"<title>{html.escape(title)}</title><style>"
+        "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#dbe7ff;"
+        "font:16px/1.5 system-ui,sans-serif}main{max-width:26rem;padding:2rem;text-align:center}"
+        "h1{font-weight:600;font-size:1.3rem;margin:.2rem 0 .8rem}p{color:#8fa3c7}"
+        "button{margin-top:1rem;padding:.8rem 1.6rem;border:0;border-radius:999px;background:#5ee6ff;color:#04121a;"
+        "font-weight:600;font-size:1rem;cursor:pointer}code{background:#101a30;padding:.1rem .4rem;border-radius:6px}"
+        f"</style><main>{body}</main>")
+    # same-origin (not no-referrer): with no-referrer browsers send "Origin: null" on the form post, which we must refuse
+    return web.Response(text=page, status=status, content_type="text/html",
+                        headers={**HEADERS, "Referrer-Policy": "same-origin", "Content-Security-Policy": LOGIN_CSP})
+
+
+def locked_page(message: str = "") -> web.Response:
+    return _shell("Theo HUD", "<h1>Theo's screen is private</h1><p>Run <code>/hud link</code> in Discord to get "
+                  "a one-time link that opens it as you.</p>" + (f"<p>{html.escape(message)}</p>" if message else ""), 401)
+
+
+def session_of(request: web.Request, auth: HudAuth, *, touch: bool = True) -> Session | None:
+    s = auth.session(request.cookies.get(COOKIE), touch=touch)
+    if s is None:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            s = auth.legacy_session(auth_header[7:].strip())
+    return s
+
+
+async def handle_command(bus: HudBus, cmd: dict, who: Principal | None = None) -> None:
+    """Act on one small command from the page, as ``who`` (see the module docstring)."""
     kind = cmd.get("type")
     wid = cmd.get("id")
+    level = who.level if who else 0
+    if kind in ("close", "pin", "say", "open", "scene") and level < MEMBER_LEVEL:
+        return  # view-only sessions may watch, not act
     if kind == "close" and isinstance(wid, int):
         bus.close_window(wid)
     elif kind == "pin" and isinstance(wid, int):
         bus.pin_window(wid, bool(cmd.get("pinned")))
     elif kind == "say" and isinstance(cmd.get("text"), str) and bus.on_say:
-        _spawn(bus.on_say(cmd["text"]), "theo-hud-say")
+        _spawn(bus.on_say(cmd["text"], who), "theo-hud-say")
     elif kind == "open" and isinstance(cmd.get("url"), str) and bus.on_open:
-        _spawn(bus.on_open(cmd["url"]), "theo-hud-open")
+        _spawn(bus.on_open(cmd["url"], who), "theo-hud-open")
+    elif kind == "scene" and cmd.get("action") in ("save", "load") and isinstance(cmd.get("name"), str) and cmd["name"].strip():
+        name = cmd["name"].strip()[:30]
+        bus.scene_save(name) if cmd["action"] == "save" else bus.scene_load(name)
+    elif kind == "admin" and who and who.is_admin and cmd.get("action") in ADMIN_ACTIONS and bus.on_admin:
+        _spawn(bus.on_admin(cmd["action"], who), "theo-hud-admin")
 
 
-def build_app(bus: HudBus, token: str) -> web.Application:
+def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
     app = web.Application()
 
     async def index(request: web.Request) -> web.Response:
+        if session_of(request, auth) is None:
+            return locked_page()
         return web.Response(text=PAGE.read_text("utf-8"), content_type="text/html",
-                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                                     "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer"})
+                            headers={**HEADERS, "Content-Security-Policy": CSP})
+
+    async def static(request: web.Request) -> web.Response:
+        name = request.match_info["name"]
+        if name not in PUBLIC_FILES or not (STATIC / name).exists():
+            return web.Response(status=404)
+        ctype = "text/css" if name.endswith(".css") else "application/javascript"
+        return web.Response(body=(STATIC / name).read_bytes(), content_type=ctype, charset="utf-8",
+                            headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
+
+    async def login_page(request: web.Request) -> web.Response:
+        passport = request.query.get("p", "")
+        who = auth.peek(passport)
+        if who is None:
+            return locked_page("That link has already been used or has expired.")
+        body = (f"<h1>Open Theo's screen as {html.escape(who.name)}?</h1>"
+                f"<p>Access level: {html.escape(who.level_label)}. This link works once.</p>"
+                f"<form method=post action=/login><input type=hidden name=p value='{html.escape(passport, quote=True)}'>"
+                "<button>Enter</button></form>")
+        return _shell("Theo HUD login", body)
+
+    async def login_post(request: web.Request) -> web.Response:
+        if not origin_ok(request):
+            return web.Response(status=403, text="bad origin")
+        ip = request.remote or "?"
+        if auth.too_many_attempts(ip):
+            return web.Response(status=429, text="slow down")
+        form = await request.post()
+        got = auth.redeem(str(form.get("p", "")))
+        if got is None:
+            return locked_page("That link has already been used or has expired.")
+        sid, who = got
+        log.info("HUD login: %s (%s)", who.name, who.level_label)
+        resp = web.HTTPSeeOther("/")
+        secure = request.secure or request.headers.get("X-Forwarded-Proto", "") == "https"
+        resp.set_cookie(COOKIE, sid, httponly=True, samesite="Strict", secure=secure, path="/", max_age=int(auth.max_age))
+        raise resp
+
+    async def logout(request: web.Request) -> web.Response:
+        if not origin_ok(request):
+            return web.Response(status=403, text="bad origin")
+        auth.end(request.cookies.get(COOKIE))
+        resp = web.Response(status=204)
+        resp.del_cookie(COOKIE, path="/")
+        return resp
+
+    def scope(request: web.Request, s: Session) -> int | None:
+        """A logged-in user only sees the server their link was made in."""
+        if s.principal.guild_id:
+            return s.principal.guild_id
+        guild = request.query.get("guild")
+        return int(guild) if guild and guild.isdigit() else None
+
+    def me(s: Session) -> dict:
+        p = s.principal
+        return {"name": p.name, "level": p.level, "label": p.level_label, "admin": p.is_admin, "id": str(p.user_id)}
 
     async def state(request: web.Request) -> web.Response:
-        if not authorized(request, token):
+        s = session_of(request, auth)
+        if s is None:
             return web.json_response({"error": "unauthorized"}, status=401)
-        guild = request.query.get("guild")
-        return web.json_response(bus.snapshot(int(guild) if guild and guild.isdigit() else None))
+        return web.json_response({**bus.snapshot(scope(request, s), admin=s.principal.is_admin), "me": me(s)})
 
-    async def ws(request: web.Request) -> web.WebSocketResponse:
-        if not authorized(request, token):
+    async def ws(request: web.Request) -> web.StreamResponse:
+        s = session_of(request, auth)
+        if s is None:
             return web.Response(status=401, text="unauthorized")
         if not origin_ok(request):
             return web.Response(status=403, text="bad origin")
         sock = web.WebSocketResponse(heartbeat=25)
         await sock.prepare(request)
-        guild = request.query.get("guild")
-        gid = int(guild) if guild and guild.isdigit() else None
-        queue = bus.subscribe(gid)
-        await sock.send_json({"type": "snapshot", **bus.snapshot(gid)})
+        gid = scope(request, s)
+        admin = s.principal.is_admin
+        queue = bus.subscribe(gid, admin=admin)
+        await sock.send_json({"type": "snapshot", **bus.snapshot(gid, admin=admin), "me": me(s)})
+        sid = request.cookies.get(COOKIE)
 
         async def pump() -> None:
             while True:
-                await sock.send_str(json.dumps(await queue.get()))
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=30)
+                except asyncio.TimeoutError:
+                    if s.principal.user_id and auth.session(sid, touch=False) is None:  # revoked or expired
+                        await sock.close(message=b"session ended")
+                        return
+                    continue
+                await sock.send_str(json.dumps(event))
 
         task = asyncio.create_task(pump())
         last_say = 0.0
@@ -117,6 +223,8 @@ def build_app(bus: HudBus, token: str) -> web.Application:
                     break
                 if msg.type != WSMsgType.TEXT or len(msg.data) > MAX_CLIENT_MSG:
                     continue
+                if s.principal.user_id and auth.session(sid) is None:
+                    break
                 try:
                     cmd = json.loads(msg.data)
                 except ValueError:
@@ -124,34 +232,37 @@ def build_app(bus: HudBus, token: str) -> web.Application:
                 if not isinstance(cmd, dict):
                     continue
                 now = time.monotonic()
-                if cmd.get("type") in ("say", "open"):
+                if cmd.get("type") in ("say", "open", "admin"):
                     if now - last_say < SAY_EVERY_S:  # a runaway page must not flood the bot
                         continue
                     last_say = now
-                await handle_command(bus, cmd)
+                await handle_command(bus, cmd, s.principal)
         finally:
             task.cancel()
             bus.unsubscribe(queue)
         return sock
 
-    app.router.add_get("/", index)
-    app.router.add_get("/api/state", state)
-    app.router.add_get("/ws", ws)
-
     async def healthz(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
+    app.router.add_get("/", index)
+    app.router.add_get("/static/{name}", static)
+    app.router.add_get("/login", login_page)
+    app.router.add_post("/login", login_post)
+    app.router.add_post("/logout", logout)
+    app.router.add_get("/api/state", state)
+    app.router.add_get("/ws", ws)
     app.router.add_get("/healthz", healthz)
     return app
 
 
 class HudServer:
-    def __init__(self, bus: HudBus, host: str, port: int, token: str) -> None:
-        self.bus, self.host, self.port, self.token = bus, host, port, token
+    def __init__(self, bus: HudBus, host: str, port: int, auth: HudAuth) -> None:
+        self.bus, self.host, self.port, self.auth = bus, host, port, auth
         self._runner: web.AppRunner | None = None
 
     async def start(self) -> None:
-        self._runner = web.AppRunner(build_app(self.bus, self.token), access_log=None)
+        self._runner = web.AppRunner(build_app(self.bus, self.auth), access_log=None)
         await self._runner.setup()
         await web.TCPSite(self._runner, self.host, self.port).start()
         log.info("HUD listening on http://%s:%d", self.host, self.port)

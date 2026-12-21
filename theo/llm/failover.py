@@ -74,6 +74,7 @@ class FailoverLLM:
             if self.active != name:
                 log.info("LLM provider in use: %s (model %s)", name, client.model)
             self.active = name
+            self.last_model = client.model
             return response
         raise NIMError("all LLM providers failed: " + " | ".join(errors))
 

@@ -12,6 +12,8 @@ so Theo only sends it text in ``PHONON_LANGUAGES`` and leaves the rest to Edge.
 from __future__ import annotations
 
 import logging
+import queue
+import threading
 import time
 
 import requests
@@ -23,6 +25,76 @@ log = logging.getLogger("theo.phonon")
 
 class PhononError(RuntimeError):
     pass
+
+
+class AudioStream:
+    """A file-like object that fills up from a background thread while ffmpeg reads it.
+
+    ``discord.FFmpegPCMAudio(stream, pipe=True)`` copies whatever ``read`` returns into
+    ffmpeg, so playback starts when the first bytes arrive instead of when synthesis is
+    finished. ``read`` blocks until something is there and returns b"" at the end.
+    """
+
+    def __init__(self) -> None:
+        self._q: queue.Queue = queue.Queue()
+        self._buf = b""
+        self._done = False
+        self.first_byte_s: float | None = None
+        self.error: Exception | None = None
+        self.total = 0
+        self.closed_early = False
+        self._t0 = time.monotonic()
+        self._first = threading.Event()
+
+    # producer side
+    def push(self, data: bytes) -> None:
+        if data:
+            if self.first_byte_s is None:
+                self.first_byte_s = time.monotonic() - self._t0
+                self._first.set()
+            self.total += len(data)
+            self._q.put(data)
+
+    def finish(self, error: Exception | None = None) -> None:
+        self.error = error
+        self._first.set()
+        self._q.put(None)
+
+    def wait_first(self, timeout: float) -> bool:
+        """Block until audio has started (True) or the stream failed/timed out before any (False)."""
+        self._first.wait(timeout)
+        return self.first_byte_s is not None
+
+    # consumer side (called by discord.py's pipe writer thread)
+    def read(self, n: int = -1) -> bytes:
+        if self._buf:
+            out, self._buf = self._buf[:n if n > 0 else None], self._buf[n:] if n > 0 else b""
+            return out
+        if self._done:
+            return b""
+        item = self._q.get()
+        if item is None:
+            self._done = True
+            return b""
+        if n > 0 and len(item) > n:
+            item, self._buf = item[:n], item[n:]
+        return item
+
+    def readable(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        self.closed_early = True
+        self._done = True
+
+    def collect(self) -> bytes:
+        """Everything, as one blob (tests, previews)."""
+        out = b""
+        while True:
+            d = self.read(65536)
+            if not d:
+                return out
+            out += d
 
 
 class PhononTTS:
@@ -93,6 +165,45 @@ class PhononTTS:
             raise PhononError("empty audio")
         self.last_latency_s = time.monotonic() - t0
         return r.content
+
+    def stream(self, text: str, voice: str | None = None) -> AudioStream:
+        """Start synthesis in a background thread and return at once; audio arrives as it is made.
+
+        The server decides whether it streams. If it sends the WAV in pieces we play from the
+        first piece; if it sends one blob we just play that, so this is never worse than
+        ``synthesize_sync``. Failures before the first byte are available from ``wait_first``/``error``.
+        """
+        stream = AudioStream()
+        text = text.replace("\r", " ").replace("\n", " ").strip()
+
+        def work() -> None:
+            t0 = time.monotonic()
+            try:
+                with self._session.post(
+                    f"{self.base}/audio/speech",
+                    json={"model": "phonon", "input": text, "voice": self.voice_name(voice), "response_format": "wav"},
+                    timeout=(2.0, self.cfg.phonon_timeout_s), stream=True,
+                ) as r:
+                    if r.status_code != 200:
+                        raise PhononError(f"HTTP {r.status_code}: {r.text[:200]}")
+                    for piece in r.iter_content(chunk_size=8192):
+                        if stream.closed_early:
+                            break
+                        stream.push(piece)
+                if stream.total == 0:
+                    raise PhononError("empty audio")
+                self.last_latency_s = time.monotonic() - t0
+                stream.finish()
+            except requests.RequestException as exc:
+                stream.finish(PhononError(f"unreachable: {exc.__class__.__name__}: {exc}"))
+            except Exception as exc:  # noqa: BLE001
+                stream.finish(exc)
+
+        if not text:
+            stream.finish()
+            return stream
+        threading.Thread(target=work, name="phonon-stream", daemon=True).start()
+        return stream
 
     def probe(self) -> str:
         """One line for the startup log: is the server up, which voices does it serve?"""

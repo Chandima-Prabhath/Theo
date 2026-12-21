@@ -31,6 +31,7 @@ from theo.settings import SettingsStore
 from theo import clock
 from theo.llm import prompts
 from theo.llm.failover import FailoverLLM
+from theo.hud.auth import HudAuth, Principal
 from theo.hud.bus import HudBus
 from theo.hud.server import HudServer
 from theo.hud.texthud import TextHud
@@ -67,8 +68,10 @@ class TheoBot(commands.Bot):
         self.memory = MemoryManager(cfg, self.nim)
         self.hud = HudBus(cfg.desk_path)
         self.web = WebClient(cfg) if cfg.web_enabled else None
+        self.hud_auth = HudAuth(legacy_token=cfg.hud_viewer_token)
         self.hud.on_say = self.hud_say
         self.hud.on_open = self.hud_open
+        self.hud.on_admin = self.hud_admin
         self.text_hud = TextHud(self.hud)
         self.hud_server: HudServer | None = None
         self.stt = MoonshineSTT(cfg)
@@ -186,9 +189,7 @@ class TheoBot(commands.Bot):
     async def _start_hud(self) -> None:
         if not self.cfg.hud_enabled:
             return
-        if not self.cfg.hud_token:  # generated once, then kept in settings.json
-            self.settings.set(hud_token=secrets.token_urlsafe(24))
-        self.hud_server = HudServer(self.hud, self.cfg.hud_host, self.cfg.hud_port, self.cfg.hud_token)
+        self.hud_server = HudServer(self.hud, self.cfg.hud_host, self.cfg.hud_port, self.hud_auth)
         try:
             await self.hud_server.start()
         except OSError as exc:
@@ -196,12 +197,32 @@ class TheoBot(commands.Bot):
             self.hud_server = None
             return
         if self.cfg.hud_host not in ("127.0.0.1", "localhost", "::1"):
-            log.warning("HUD is reachable from the network (%s). Put it behind HTTPS (a reverse proxy) "
-                        "because the token travels in the link.", self.cfg.hud_host)
+            log.warning("HUD is reachable from the network (%s). Put it behind HTTPS (a reverse proxy): "
+                        "the session cookie and the passport travel over it.", self.cfg.hud_host)
+        self._install_debug_log()
 
-    def hud_link(self, guild_id: int | None = None) -> str:
+    def hud_link(self, member, guild_id: int | None = None) -> str:
+        """A one-time login link for ONE Discord user (valid for two minutes, works once)."""
+        level = self.access.level_of(member, getattr(member, "guild", None) or self.get_guild(guild_id or 0))
+        who = Principal(user_id=member.id, name=getattr(member, "display_name", None) or member.name, level=int(level),
+                        level_label=level.label, guild_id=guild_id, is_admin=level >= Level.ADMIN)
         base = self.cfg.hud_public_url or f"http://{'localhost' if self.cfg.hud_host in ('0.0.0.0', '::') else self.cfg.hud_host}:{self.cfg.hud_port}"
-        return f"{base}/?token={self.cfg.hud_token}" + (f"&guild={guild_id}" if guild_id else "")
+        return f"{base}/login?p={self.hud_auth.mint(who)}"
+
+    def _install_debug_log(self) -> None:
+        """Mirror warnings/info from our own loggers into the admin console."""
+        bus = self.hud
+
+        class _H(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    bus.debug("log", record.getMessage()[:300], level=record.levelname, logger=record.name)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        h = _H(level=logging.INFO)
+        h.addFilter(lambda r: r.name.startswith("theo"))
+        logging.getLogger("theo").addHandler(h)
 
     async def close(self) -> None:
         if self.life is not None:
@@ -281,31 +302,27 @@ class TheoBot(commands.Bot):
 
     # ----------------------------------------------------------- HUD input
 
-    def _hud_person(self):
-        """Who a line typed on the HUD is from: the owner if we can find them, else the only human in the call."""
-        for guild in self.guilds:
-            for oid in self.cfg.owner_ids:
-                m = guild.get_member(oid)
-                if m is not None:
-                    return m, guild
-        for gid, session in self.sessions.items():
-            try:
-                humans = [m for m in session.channel.members if not m.bot]
-            except Exception:  # noqa: BLE001
-                humans = []
-            if len(humans) == 1:
-                return humans[0], session.guild
+    def _hud_member(self, who):
+        """The Discord member behind a logged-in HUD session (None if they are not in a server we share)."""
+        if who is None or not who.user_id:
+            return None, None
+        guilds = [self.get_guild(who.guild_id)] if who.guild_id else list(self.guilds)
+        for guild in filter(None, guilds):
+            m = guild.get_member(who.user_id)
+            if m is not None:
+                return m, guild
         return None, None
 
-    async def hud_say(self, text: str) -> None:
+    async def hud_say(self, text: str, who: Principal | None = None) -> None:
+        """A line typed (or a button pressed) on the HUD, from a logged-in Discord user, at their own access level."""
         text = (text or "").strip()[:500]
         if not text:
             return
-        member, guild = self._hud_person()
+        member, guild = self._hud_member(who)
         if member is None:
-            gid = self.guilds[0].id if self.guilds else 0
-            self.hud.line(gid, "Theo", "I can't tell who is typing. Set THEO_OWNER_IDS to your Discord id, "
-                          "or join the call alone.", role="theo")
+            gid = who.guild_id if who and who.guild_id else (self.guilds[0].id if self.guilds else 0)
+            self.hud.line(gid, "Theo", "I can't match this screen to a Discord member in a server I'm in, "
+                          "so I can't take instructions from it. Open it with /hud link.", role="theo")
             return
         if self.life is not None:
             self.life.touch()
@@ -314,6 +331,7 @@ class TheoBot(commands.Bot):
             session.inject_text(member, text)  # same path as speech; it shows the line itself
             return
         self.hud.line(guild.id, member.display_name, text, role="user")
+        self.hud.debug("stt", "typed on the HUD", who=member.display_name, text=text)
         try:
             reply = await self._run_hud_turn(member, guild, text)
         except Exception:  # noqa: BLE001
@@ -324,7 +342,7 @@ class TheoBot(commands.Bot):
 
     async def _run_hud_turn(self, member, guild, text: str) -> str:
         history = self.text_histories.setdefault(f"hud{guild.id}", ConversationHistory(self.cfg.history_max_messages))
-        level = min(self.access.level_of(member, guild), Level.TRUSTED)  # the page holds a token, not an identity
+        level = self.access.level_of(member, guild)  # the session is tied to this real person
         history.set_system(prompts.text_prompt(
             speaker=member.display_name, username=member.name, level=level.label,
             now=clock.describe(self.cfg.timezone),
@@ -339,7 +357,36 @@ class TheoBot(commands.Bot):
                                   empty_reply="I came up blank on that one. Could you rephrase?",
                                   tangled_reply="Sorry, I got tangled up with my tools on that one.")
 
-    async def hud_open(self, url: str) -> None:
+    async def hud_admin(self, action: str, who: Principal | None = None) -> None:
+        """Admin buttons in the HUD's debug console. The server already checked the session is an admin."""
+        log.info("HUD admin action %s by %s", action, getattr(who, "name", "?"))
+        if action == "life_pause":
+            self.settings.set(life_enabled=False)
+            if self.life:
+                self.life.touch()
+                self.life.publish()
+        elif action == "life_resume":
+            self.settings.set(life_enabled=True)
+            if self.life:
+                self.life.paused = False
+                self.life.publish()
+        elif action == "life_now" and self.life:
+            await self.life.step(force=True)
+        elif action == "clear_desk":
+            self.hud.close_windows("all")
+        elif action == "reset_chat":
+            self.text_histories.clear()
+            for s in self.sessions.values():
+                s.request_reset()
+        elif action == "reload_tts":
+            note = await self.tts.probe()
+            self.hud.toast(f"Phonon: {note}", "info")
+        elif action == "revoke_all":
+            n = self.hud_auth.revoke()
+            self.hud.toast(f"Logged out {n} HUD session(s).", "warn")
+        self.hud.debug("admin", action, by=getattr(who, "name", "?"))
+
+    async def hud_open(self, url: str, who: Principal | None = None) -> None:
         """The /open box on the HUD: read the page and put it on the desk."""
         if self.web is None:
             return

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 
 from theo.config import Config
 from theo.llm.client import NIMClient
@@ -43,7 +44,9 @@ async def run_llm_turn(
     tools = registry.schemas()
     limit = max(cfg.nim_max_tokens, 1200) if max_tokens is None else max_tokens
     for _iteration in range(max_iterations or cfg.nim_max_tool_iterations):
+        t0 = time.monotonic()
         response = await asyncio.to_thread(nim.chat, history.messages, tools, max_tokens=limit)
+        _debug(ctx, nim, history, response, time.monotonic() - t0, _iteration)
         if response.reasoning:
             log.debug("model reasoning: %s", response.reasoning[:400])
         if response.tool_calls:
@@ -63,3 +66,23 @@ async def run_llm_turn(
             return response.text
         return empty_reply
     return tangled_reply
+
+
+def _debug(ctx: ToolContext, nim, history: ConversationHistory, response, seconds: float, step: int) -> None:
+    """One line in the admin console per model call: what went in, what came out, how long it took."""
+    hud = getattr(ctx.bot, "hud", None)
+    if hud is None:
+        return
+    try:
+        msgs = history.messages
+        system = next((m.get("content", "") for m in msgs if m.get("role") == "system"), "")
+        tail = [{"role": m.get("role"), "content": str(m.get("content") or "")[:600],
+                 "tools": [tc["function"]["name"] for tc in m.get("tool_calls", [])] or None} for m in msgs[-6:] if m.get("role") != "system"]
+        hud.debug(
+            "llm", f"{getattr(nim, 'active', '?')} · {seconds:.1f}s" + (f" · step {step + 1}" if step else ""),
+            provider=getattr(nim, "active", None), model=getattr(nim, "last_model", None), seconds=round(seconds, 2),
+            tool_calls=[tc.name for tc in response.tool_calls], reply=(response.text or "")[:1500],
+            usage=response.usage, system=system[:7000], tail=tail, n_messages=len(msgs),
+        )
+    except Exception:  # noqa: BLE001 - debugging must never break a turn
+        pass
