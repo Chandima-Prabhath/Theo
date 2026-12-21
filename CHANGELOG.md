@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.4.0
+- Sleep (daily self-tidy), curiosity gaps, boredom check and quiet thoughts; `/life sleep|thoughts|gaps`.
 - The board (`theo/life/board.py`): scored, expiring notes feed her prompts, greetings and conversation starters; Mind tab shows it. Interests and journal are no longer dumped into every prompt.
 - Spoken-English replies and TTS text normaliser; one engine per reply, pipelined, Phonon streaming.
 - Secure HUD: one-time per-user passports, sessions, levels, admin debug console.

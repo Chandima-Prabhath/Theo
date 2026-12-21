@@ -14,7 +14,7 @@ import time
 # how long a kind of note stays relevant (seconds)
 TTL = {
     "thought": 30 * 60, "journal": 12 * 3600, "finding": 3 * 86400, "goal": 7 * 86400,
-    "interest": 2 * 86400, "tell": 2 * 86400, "memory": 6 * 3600, "desk": 2 * 3600, "gap": 7 * 86400,
+    "interest": 2 * 86400, "topic": 20 * 60, "tell": 2 * 86400, "memory": 6 * 3600, "desk": 2 * 3600, "gap": 7 * 86400,
 }
 MAX_NOTES = 80
 COOLDOWN_S = 15 * 60  # a note that was just used is left alone for a while

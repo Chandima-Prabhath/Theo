@@ -454,6 +454,13 @@ class VoiceSession:
             self.hud.stats(self.guild.id, llm=getattr(self.nim, "active", None),
                            tts=getattr(self.tts, "last_engine", None), reply=f"{time.monotonic() - t0:.1f}s")
         self._openers.append(opener_of(reply))
+        life = getattr(self.bot, "life", None)
+        if life is not None:
+            try:
+                life.note_gap(prompt, reply)
+                life.note_topic(prompt, reply)
+            except Exception:  # noqa: BLE001
+                log.exception("could not note the turn for free time")
         self.unlock.unlock(member.id)  # only a real answer keeps the window open
         self.bot.memory.observe(member, self.guild, prompt, reply, self._human_members())
         self.state = SPEAKING

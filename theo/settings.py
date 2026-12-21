@@ -30,6 +30,8 @@ PERSISTED: dict[str, type] = {
     "hud_token": str,
     "life_enabled": bool,
     "life_may_speak": bool,
+    "life_thoughts": bool,
+    "life_sleep": bool,
     "llm_order": str,
     "access_config": dict,
 }

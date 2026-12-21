@@ -22,6 +22,8 @@ from theo.llm.loop import run_llm_turn
 from theo.llm.tools import ToolContext
 from theo.life import seeds
 from theo.life.board import Board, render as render_board
+from theo.life import curiosity, thoughts as thought_mod
+from theo.life.sleep import sleep_pass
 from theo.life.drives import Drives
 from theo.life.store import LifeStore
 
@@ -153,6 +155,8 @@ class LifeLoop:
         self._ep: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
         self._chat_task: asyncio.Task | None = None
+        self.thought_times: list[float] = []
+        self._gap_id: int | None = None
         self._starters: list[str] = []  # what she said unprompted lately
         self._last_start = -1e9
         self._unanswered = 0  # starters in a row that nobody answered
@@ -190,10 +194,79 @@ class LifeLoop:
             await asyncio.sleep(max(5.0, self.cfg.life_tick_s))
             try:
                 await self.step()
+                await self.maybe_think()
+                await self.maybe_sleep()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - her free time must never take the bot down
                 log.exception("life step failed")
+
+    # ------------------------------------------------------- sleep, thoughts, gaps
+
+    async def maybe_sleep(self, force: bool = False) -> dict | None:
+        """Once a day, when nobody is around and she has been idle a while, tidy her own mind."""
+        if not force:
+            if not (self.enabled and self.cfg.life_sleep) or self._audience() is not None:
+                return None
+            if self.idle_for() < self.cfg.life_sleep_idle_s:
+                return None
+            if time.time() - float(self.store.get("last_sleep", "0") or 0) < 20 * 3600:
+                return None
+        rep = await asyncio.to_thread(sleep_pass, self)
+        self.store.set("last_sleep", str(time.time()))
+        hud = getattr(self.bot, "hud", None)
+        if hud is not None:
+            hud.debug("life", "slept: tidied her own mind", **{k: v for k, v in rep.items() if k != "pruned"}, pruned=rep["pruned"])
+        self.publish()
+        return rep
+
+    def thoughts_left(self) -> int:
+        cutoff = time.monotonic() - 3600
+        self.thought_times = [t for t in self.thought_times if t > cutoff]
+        return max(0, int(self.cfg.life_thoughts_per_hour) - len(self.thought_times))
+
+    async def maybe_think(self, force: bool = False) -> list[str]:
+        """A short chain of quiet thoughts from something on her mind; only good ones reach the board."""
+        if not force and not (self.enabled and self.cfg.life_thoughts):
+            return []
+        if self.thoughts_left() <= 0 or (not force and self.idle_for() < self.cfg.life_idle_s):
+            return []
+        board_notes = self.board.top("", 3, min_score=0.1, kinds=("finding", "journal", "goal", "interest", "gap", "tell"))
+        if board_notes and self.rng.random() < 0.7:
+            seed = self.rng.choice(board_notes)["text"]
+        else:  # weakly connected: an interest she has not touched for a while
+            old = self.store._all("SELECT name FROM interests ORDER BY last LIMIT 5")
+            seed = self.rng.choice(old)["name"] if old else (board_notes[0]["text"] if board_notes else "")
+        if not seed:
+            return []
+        # bored? think hotter so she leaves the groove
+        bored = curiosity.boredom([j["text"] for j in reversed(self.store.recent_journal(5))])
+        kept = await thought_mod.think(self, seed, temperature=0.9 + 0.5 * min(1.0, bored))
+        out = []
+        for text, score in kept:
+            self.board.post("thought", text, score, source="thought")
+            out.append(text)
+        hud = getattr(self.bot, "hud", None)
+        if hud is not None and kept:
+            hud.debug("life", f"quiet thought: {kept[-1][0][:90]}", seed=seed, hops=len(kept), boredom=round(bored, 2),
+                      thoughts=[t for t, _ in kept])
+        return out
+
+    def note_gap(self, user_text: str, reply: str) -> None:
+        """Called after each turn: a question she could not answer becomes something she wants to find out."""
+        text = curiosity.gap_from_turn(user_text, reply)
+        if not text:
+            return
+        gid = self.store.add_gap(text)
+        if gid:
+            self.board.post("gap", f"I couldn't answer: {text}", 0.55, source="gap")
+            self._board_event("life", "found a gap in what she knows", text=text)
+
+    def note_topic(self, user_text: str, reply: str) -> None:
+        """Working memory: what the conversation is about right now (short-lived)."""
+        t = " ".join((user_text or "").split())
+        if len(t.split()) >= 4:
+            self.board.post("topic", f"we were just talking about: {t[:120]}", 0.4, ttl=20 * 60, source="conversation")
 
     # ------------------------------------------------------- starting conversations
 
@@ -324,7 +397,7 @@ class LifeLoop:
     def inner_block(self, context: str = "", about_ids=()) -> str:
         """Her mood plus the few board notes that matter for this moment (marked used, so they don't repeat)."""
         out = f"Right now you feel {self.drives.mood()}."
-        notes = self.board.top(context, 2, about_ids)
+        notes = self.board.top(context, 2, about_ids, kinds=("thought", "journal", "finding", "goal", "interest", "tell", "memory", "gap", "desk"))
         if notes:
             self.board.mark_used([n["id"] for n in notes])
             out += "\n" + render_board(notes)
@@ -422,6 +495,11 @@ class LifeLoop:
         if ok and reflection and not repeat:
             self.store.journal(reflection, kind=urge)
             self.board.post("journal" if urge == "reflect" else "finding", reflection, 0.5, source=urge)
+            if self._gap_id is not None and urge == "explore":
+                self.store.close_gap(self._gap_id, reflection)
+                self.board.post("finding", f"I looked into something I couldn't answer before: {reflection}", 0.75,
+                                source="gap")
+                self._gap_id = None
             hud = getattr(self.bot, "hud", None)
             if hud is not None:
                 hud.life_event(urge, reflection)
@@ -438,7 +516,24 @@ class LifeLoop:
     def _seed(self, urge: str) -> str:
         """Where this episode starts: a fresh seed, or (sometimes) one of her interests she hasn't covered."""
         recent = self.store.recent_seen("seed", 40, hours=24 * 14)
+        self._gap_id = None
+        bored = curiosity.boredom([j["text"] for j in self.store.recent_journal(5)])
         if urge == "explore":
+            gaps = self.store.open_gaps(1)
+            if gaps and self.rng.random() < 0.8:  # what she doesn't understand yet beats a random topic
+                self._gap_id = gaps[0]["id"]
+                self.store.try_gap(self._gap_id)
+                seed = f"something you wanted to know and couldn't answer: \"{gaps[0]['text']}\". Find out properly"
+                self.store.saw("seed", seed)
+                return seed
+            if bored > 0.4:  # going in circles: jump to something weakly connected, ignore recent interests
+                old = self.store._all("SELECT name FROM interests ORDER BY last LIMIT 4")
+                if old and self.rng.random() < 0.5:
+                    seed = f"your old interest in '{self.rng.choice(old)['name']}', from a completely different angle"
+                else:
+                    seed = seeds.pick(seeds.EXPLORE, recent, self.rng)
+                self.store.saw("seed", seed)
+                return seed
             mine = [i for i in self.store.interests(10) if i not in recent]
             if mine and self.rng.random() < 0.35:
                 seed = f"your interest in '{self.rng.choice(mine)}': find a NEW angle, not what you already know"

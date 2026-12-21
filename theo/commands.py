@@ -624,6 +624,40 @@ class LifeGroup(app_commands.Group):
         recent = life.store.recent_journal(1)
         await interaction.followup.send(f"She felt like: **{urge}**.\n" + (recent[0]["text"] if recent else ""))
 
+    @app_commands.command(name="sleep", description="Make her tidy her own mind now (merge duplicates, fade old things)")
+    @require(Level.ADMIN)
+    async def sleep(self, interaction: discord.Interaction, dry_run: bool = False) -> None:
+        life = self._life()
+        if life is None:
+            await interaction.response.send_message("Free time is not running.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        from theo.life.sleep import sleep_pass
+        rep = await asyncio.to_thread(sleep_pass, life, not dry_run)
+        life.publish()
+        await interaction.followup.send(("Dry run: " if dry_run else "Done: ") + ", ".join(f"{k}={v}" for k, v in rep.items()))
+
+    @app_commands.command(name="thoughts", description="Quiet background thoughts: on, off, or think one now")
+    @require(Level.ADMIN)
+    @app_commands.choices(mode=[app_commands.Choice(name=n, value=n) for n in ("on", "off", "now")])
+    async def thoughts(self, interaction: discord.Interaction, mode: str) -> None:
+        life = self._life()
+        if mode == "now" and life is not None:
+            await interaction.response.defer(ephemeral=True)
+            out = await life.maybe_think(force=True)
+            await interaction.followup.send("\n".join(out) or "Nothing worth keeping came of it.")
+            return
+        self.bot.settings.set(life_thoughts=(mode == "on"))
+        await interaction.response.send_message(f"Quiet thoughts are {mode}.", ephemeral=True)
+
+    @app_commands.command(name="gaps", description="Things she wants to find out")
+    @require(Level.MEMBER)
+    async def gaps(self, interaction: discord.Interaction) -> None:
+        life = self._life()
+        rows = life.store._all("SELECT text,status FROM gaps ORDER BY id DESC LIMIT 10") if life else []
+        await interaction.response.send_message(
+            "\n".join(f"- ({r['status']}) {r['text']}" for r in rows) or "Nothing she's wondering about yet.", ephemeral=True)
+
     @app_commands.command(name="journal", description="Read her latest journal entries")
     @require(Level.MEMBER)
     async def journal(self, interaction: discord.Interaction) -> None:

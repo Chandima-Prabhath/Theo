@@ -1,6 +1,6 @@
 # Plan: from linear bot to a living workspace
 
-Status: Step 1 built (board, selector, Mind-tab view, starters and prompts use it). Steps 2 to 4 not started. Branch: `feature/desk-web-life`.
+Status: all four steps built (board and selector; sleep and working memory; curiosity gaps and boredom; quiet thoughts). Next: judge by real conversations. Branch: `feature/desk-web-life`.
 
 ## Why
 
@@ -68,7 +68,7 @@ Each step is shippable on its own, has tests, and gets checked against a real tr
   twice.
 - Done when: starters and greetings are driven by board notes and a transcript shows no unprompted hobby talk.
 
-### Step 2: memory layers and "sleep"
+### Step 2: memory layers and "sleep" (done)
 
 - Keep `theo/memory` as long-term store. Add a small **working memory** (the current topic, last few things said,
   open questions) that is rebuilt each turn and written to the board.
@@ -79,7 +79,7 @@ Each step is shippable on its own, has tests, and gets checked against a real tr
 - Strict audit log through the existing `audit` table; dry-run mode that only reports to Debug.
 - Tests on synthetic stores (duplicates merged, user facts untouched, idempotent).
 
-### Step 3: curiosity from gaps
+### Step 3: curiosity from gaps (done)
 
 - A **gap queue**: when she fails to answer, hears an unknown word or name, gets corrected, or a search comes back
   empty, post a `gap` note ("what is a memory network, exactly?").
@@ -89,7 +89,7 @@ Each step is shippable on its own, has tests, and gets checked against a real tr
   a weakly related seed (random low-activation entity from memory).
 - Tests: gap created from an unanswered question, closed by an episode, never re-opened for the same topic.
 
-### Step 4: quiet thoughts (optional, only if steps 1 to 3 feel good)
+### Step 4: quiet thoughts (optional, only if steps 1 to 3 feel good) (done)
 
 - Background thought chain: pick a board note or weakly active memory entity, ask for one tangent or question,
   up to 3 hops, then stop. One cheap scoring call per thought (novelty, usefulness, 0 to 1). Only the top thought
@@ -130,3 +130,16 @@ Judge by conversations, not module count. Replay the transcripts that exposed pr
 
 Docs touched along the way: `README.md` (Mind tab, commands), `docs/ARCHITECTURE.md`, `docs/MEMORY.md`,
 `CHANGELOG.md`, `.env.example`.
+
+## What was actually built (for the record)
+
+- Step 2: `life/sleep.py` (merge duplicate interests, fade old ones, drop repeated journal entries, prune bookkeeping,
+  one "lately I've been looking into" note) touching only her own records, never the memory about people; runs
+  once a day when nobody is in a call and she has been idle (`LIFE_SLEEP*`), or `/life sleep [dry_run]`.
+  Working memory = short-lived `topic` notes written after each turn.
+- Step 3: `gaps` table; unanswered factual questions become gaps (never re-opened); explore picks a gap first
+  and closes it with a `finding` note; `curiosity.boredom()` makes her jump to an old interest or a fresh seed
+  when recent entries are too alike. `/life gaps`.
+- Step 4: `life/thoughts.py`, at most 3 hops, one scored call per hop, only good thoughts posted, hourly cap
+  (`LIFE_THOUGHTS_PER_HOUR`), `/life thoughts on|off|now`. Temperature rises with boredom for these thoughts only;
+  full free-time episodes still run at the normal temperature.

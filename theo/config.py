@@ -158,6 +158,10 @@ class Config:
     life_episodes_per_hour: int = 6  # hard budget so a free LLM tier is never burned through
     life_may_speak: bool = True  # may she say something out loud when someone is in the call?
     life_speak_cooldown_s: float = 900.0
+    life_sleep: bool = True  # tidy her own mind when nobody is around, once a day
+    life_sleep_idle_s: float = 1800.0
+    life_thoughts: bool = True  # quiet background thoughts (cheap, capped)
+    life_thoughts_per_hour: int = 6
     life_chat_quiet_s: float = 35.0  # silence in the call before she may start talking
     life_chat_gap_s: float = 150.0  # minimum time between conversation starters (grows if nobody answers)
 
@@ -228,6 +232,10 @@ class Config:
             life_episodes_per_hour=_int("LIFE_EPISODES_PER_HOUR", 6),
             life_may_speak=_bool("LIFE_MAY_SPEAK", True),
             life_speak_cooldown_s=_float("LIFE_SPEAK_COOLDOWN_S", 900.0),
+            life_sleep=_bool("LIFE_SLEEP", True),
+            life_sleep_idle_s=_float("LIFE_SLEEP_IDLE_S", 1800.0),
+            life_thoughts=_bool("LIFE_THOUGHTS", True),
+            life_thoughts_per_hour=_int("LIFE_THOUGHTS_PER_HOUR", 6),
             life_chat_quiet_s=_float("LIFE_CHAT_QUIET_S", 35.0),
             life_chat_gap_s=_float("LIFE_CHAT_GAP_S", 150.0),
             persona_extra=os.environ.get("THEO_PERSONA_EXTRA", "").strip(),

@@ -25,6 +25,8 @@ class LifeStore:
                 CREATE TABLE IF NOT EXISTS episodes(id INTEGER PRIMARY KEY, ts REAL, urge TEXT, tools TEXT,
                                                     reflection TEXT, seconds REAL, ok INTEGER, mood TEXT);
                 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+                CREATE TABLE IF NOT EXISTS gaps(id INTEGER PRIMARY KEY, text TEXT, status TEXT DEFAULT 'open',
+                                                ts REAL, tries INTEGER DEFAULT 0, answer TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS seen(id INTEGER PRIMARY KEY, kind TEXT, key TEXT, ts REAL);
                 """
             )
@@ -84,6 +86,36 @@ class LifeStore:
     def interests(self, n: int = 8) -> list[str]:
         return [r["name"] for r in self._all("SELECT name FROM interests ORDER BY weight DESC, last DESC LIMIT ?", (n,))]
 
+    def all_interests(self) -> list[dict]:
+        return self._all("SELECT * FROM interests")
+
+    def delete_interest(self, name: str) -> None:
+        self._run("DELETE FROM interests WHERE name=?", (name,))
+
+    def set_interest_weight(self, name: str, weight: float) -> None:
+        self._run("UPDATE interests SET weight=? WHERE name=?", (weight, name))
+
+    # things she does not understand yet (curiosity comes from these)
+    def add_gap(self, text: str) -> int | None:
+        text = " ".join((text or "").split())[:160]
+        if len(text) < 6:
+            return None
+        words = set(text.lower().split())
+        for g in self._all("SELECT id,text FROM gaps ORDER BY id DESC LIMIT 60"):
+            o = set(g["text"].lower().split())
+            if words and o and len(words & o) / min(len(words), len(o)) >= 0.6:
+                return None  # already known (open or closed): never re-open the same question
+        return self._run("INSERT INTO gaps(text,ts) VALUES(?,?)", (text, time.time())).lastrowid
+
+    def open_gaps(self, n: int = 3) -> list[dict]:
+        return self._all("SELECT id,text,tries FROM gaps WHERE status='open' AND tries<2 ORDER BY id LIMIT ?", (n,))
+
+    def try_gap(self, gid: int) -> None:
+        self._run("UPDATE gaps SET tries=tries+1 WHERE id=?", (gid,))
+
+    def close_gap(self, gid: int, answer: str = "") -> None:
+        self._run("UPDATE gaps SET status='closed', answer=? WHERE id=?", (answer[:400], gid))
+
     # goals
     def add_goal(self, text: str) -> int:
         return self._run("INSERT INTO goals(text,status,ts) VALUES(?, 'open', ?)", (text.strip()[:200], time.time())).lastrowid
@@ -125,6 +157,16 @@ class LifeStore:
 
     def set(self, k: str, v: str) -> None:
         self._run("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+
+    def prune(self, journal_keep: int = 200, seen_days: float = 14.0) -> dict:
+        cut = time.time() - seen_days * 86400
+        a = self._run("DELETE FROM seen WHERE ts<?", (cut,)).rowcount
+        b = self._run("DELETE FROM journal WHERE id NOT IN (SELECT id FROM journal ORDER BY id DESC LIMIT ?)",
+                      (journal_keep,)).rowcount
+        return {"seen": a, "journal": b}
+
+    def delete_journal(self, jid: int) -> None:
+        self._run("DELETE FROM journal WHERE id=?", (jid,))
 
     def export(self) -> dict:
         return {
