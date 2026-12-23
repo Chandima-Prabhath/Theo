@@ -37,6 +37,18 @@ from theo.hud.bus import HudBus
 log = logging.getLogger("theo.hud")
 STATIC = Path(__file__).with_name("static")
 PAGE = STATIC / "hud.html"
+
+
+def _page() -> str:
+    """hud.html with ?v=<mtime> on its assets, so a proxy or browser never pairs a new page with an old script."""
+    html = PAGE.read_text("utf-8")
+    for name in ("hud.css", "blocks.js", "hud.js"):
+        try:
+            v = int((STATIC / name).stat().st_mtime)
+        except OSError:
+            v = 0
+        html = html.replace(f'/static/{name}"', f'/static/{name}?v={v}"')
+    return html
 PUBLIC_FILES = {"hud.css", "hud.js", "blocks.js"}
 COOKIE = "theo_hud"
 # The desk shows web pages and small apps in sandboxed frames and pictures from the web, so frames
@@ -126,7 +138,7 @@ def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
     async def index(request: web.Request) -> web.Response:
         if session_of(request, auth) is None:
             return locked_page()
-        return web.Response(text=PAGE.read_text("utf-8"), content_type="text/html",
+        return web.Response(text=_page(), content_type="text/html",
                             headers={**HEADERS, "Content-Security-Policy": CSP})
 
     async def static(request: web.Request) -> web.Response:
