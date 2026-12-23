@@ -46,6 +46,13 @@ def test_every_template_builds_from_its_documented_data():
         "profile": {"facts": [["a", "b"]], "about": "x", "tags": ["t"]}, "choice": {"question": "q?", "options": ["a", "b"]},
         "kanban": {"columns": {"todo": ["a"], "done": ["b"]}}, "countdown": {"to": "2030-01-01", "label": "l"},
         "scoreboard": {"rows": [{"name": "a", "score": 3}]},
+        "weather": {"place": "Colombo", "temp": 31, "condition": "rain", "forecast": [{"day": "Tue", "temp": 30, "condition": "storm"}]},
+        "focus": {"tasks": ["a", "b"]}, "research": {"question": "q", "summary": "s", "findings": ["f"], "sources": [{"title": "t", "url": "https://a.test"}], "next": ["more"]},
+        "status": {"items": [{"label": "tts", "state": "ok", "tone": "good"}], "log": ["booted"], "ticker": ["a"]}, "terminal": {"lines": ["x"]},
+        "meeting": {"attendees": ["Sam"], "agenda": ["a"], "actions": ["b"]}, "trip": {"days": [{"day": "Mon", "items": [{"title": "t"}]}]},
+        "poll": {"question": "q", "options": ["a", "b"]}, "world": {"zones": [{"label": "Tokyo", "tz": "Asia/Tokyo"}]},
+        "stickies": {"notes": ["a", {"text": "b", "color": "blue"}]}, "radar": {"axes": [{"label": x, "value": 50} for x in "abc"]},
+        "nowplaying": {"title": "t", "artist": "a", "progress": 30, "queue": ["n"]},
     }
     assert set(data) == set(B.TEMPLATES)
     for name, d in data.items():
@@ -127,3 +134,29 @@ def test_llm_and_tool_calls_leave_debug_events(tmp_path):
     assert kinds.count("llm") == 2 and "tool" in kinds
     llm = next(d for d in bot.hud.debug_log if d["kind"] == "llm")
     assert llm["system"] == "SYS" and llm["n_messages"] >= 2
+
+
+def test_new_widget_blocks_are_sanitised():
+    from theo.hud import blocks as B
+    clean, notes = B.sanitize([
+        {"type": "timer", "mode": "bogus", "seconds": 999999}, {"type": "weather", "condition": "lava", "unit": "x", "temp": 20},
+        {"type": "radar", "axes": [{"label": "a", "value": 500}, {"label": "b", "value": -5}]},   # too few axes: dropped
+        {"type": "radar", "axes": [{"label": x, "value": 150} for x in "abc"]}, {"type": "heatmap", "rows": []},
+        {"type": "gallery", "items": [{"url": "javascript:alert(1)"}]}, {"type": "sticky", "text": "x", "color": "red"},
+        {"type": "poll", "question": "q", "options": ["a", {"label": "b", "votes": -3}]}, {"type": "nowplaying", "title": "t", "image": "ftp://x"}])
+    kinds = [b["type"] for b in clean]
+    assert kinds == ["timer", "weather", "radar", "sticky", "poll", "nowplaying"], kinds
+    assert clean[0]["mode"] == "countdown" and clean[0]["seconds"] == 86400
+    assert clean[1]["condition"] == "cloudy" and clean[1]["unit"] == "C"
+    assert all(a["value"] == 100 for a in clean[2]["axes"]) and clean[3]["color"] == "yellow"
+    assert clean[4]["options"][1]["votes"] == 0 and clean[5]["image"] == ""
+    assert len(notes) >= 3
+
+
+def test_window_frame_is_kept_and_validated():
+    from theo.hud.bus import HudBus
+    bus = HudBus()
+    w = bus.window("text", "a", "x", key="k", frame="neon")
+    assert w["frame"] == "neon"
+    assert bus.window("text", "a", "y", key="k")["frame"] == "neon"       # kept when not mentioned
+    assert bus.window("text", "a", "y", key="k", frame="evil<script>")["frame"] == "neon"  # junk ignored

@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.4.0
+- HUD redesign: radial dial instead of the sidebar, animated grid with floor, scan line and cinematic vignette, spring animations (windows, views, toasts, layout moves, chart/gauge/stat reveals), six window frames (glass, neon, terminal, paper, holo, minimal), 16 new widget blocks (timer/pomodoro, weather, world clock, terminal, ticker, equalizer, radar, heatmap, rating, badge, avatars, sticky, now playing, orbit, gallery, poll) and 12 new templates (weather, focus, research, status, terminal, meeting, trip, poll, world, stickies, radar, nowplaying). `frame` option on `hud_compose`/`hud_template`/`hud_patch`.
 - Sleep (daily self-tidy), curiosity gaps, boredom check and quiet thoughts; `/life sleep|thoughts|gaps`.
 - The board (`theo/life/board.py`): scored, expiring notes feed her prompts, greetings and conversation starters; Mind tab shows it. Interests and journal are no longer dumped into every prompt.
 - Spoken-English replies and TTS text normaliser; one engine per reply, pipelined, Phonon streaming.

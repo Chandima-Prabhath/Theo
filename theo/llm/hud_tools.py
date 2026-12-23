@@ -10,7 +10,7 @@ import json
 
 from theo.access import Level
 from theo.hud import blocks as B
-from theo.hud.bus import SIZES, SLOTS
+from theo.hud.bus import FRAMES, SIZES, SLOTS
 from theo.llm.tools import ToolContext, ToolRegistry
 
 ACCENTS = {"cyan": "#5ee6ff", "violet": "#a78bfa", "pink": "#ff7ac6", "lime": "#b6f35c", "amber": "#ffc857",
@@ -44,6 +44,7 @@ def _fn(name: str, desc: str, props: dict, required: list[str]) -> dict:
 
 _S = {"type": "string"}
 _SIZE = {"type": "string", "enum": list(SIZES), "description": "window size: s, m, l, xl or full"}
+_FRAME = {"type": "string", "enum": list(FRAMES), "description": "window look: glass (default), neon, terminal, paper, holo, minimal"}
 _SLOT = {"type": "string", "enum": list(SLOTS), "description": "where on the desk"}
 
 
@@ -56,7 +57,7 @@ def register(registry: ToolRegistry) -> None:
         "so you can make interactive screens (choices, forms, quizzes).",
         {"title": _S, "blocks": {"type": "array", "items": {"type": "object"}, "description": "list of blocks, each {type, ...}"},
          "key": {"type": "string", "description": "stable name so you can update it later"}, "size": _SIZE, "slot": _SLOT,
-         "pinned": {"type": "boolean"}}, ["title", "blocks"]), min_level=Level.MEMBER)
+         "frame": _FRAME, "pinned": {"type": "boolean"}}, ["title", "blocks"]), min_level=Level.MEMBER)
     async def hud_compose(ctx: ToolContext, args: dict) -> str:
         hud = _hud(ctx)
         if hud is None:
@@ -65,7 +66,8 @@ def register(registry: ToolRegistry) -> None:
         if not clean:
             return "Nothing to show: " + ("; ".join(notes) or "the block list was empty") + "."
         hud.window("board", str(args.get("title") or "Board"), data={"blocks": clean}, key=str(args.get("key") or "")[:40],
-                   pinned=bool(args.get("pinned")), size=str(args.get("size") or ""), slot=str(args.get("slot") or ""))
+                   pinned=bool(args.get("pinned")), size=str(args.get("size") or ""), slot=str(args.get("slot") or ""),
+                   frame=str(args.get("frame") or ""))
         return "It's on the screen now." + (" Fixed: " + "; ".join(notes) if notes else "")
 
     @registry.register(_fn(
@@ -74,7 +76,7 @@ def register(registry: ToolRegistry) -> None:
         + _TEMPLATES + ". Give the same key to update it in place.",
         {"name": {"type": "string", "enum": list(B.TEMPLATES)}, "title": _S,
          "data": {"type": "object", "description": "the fields that template expects"},
-         "key": _S, "size": _SIZE, "slot": _SLOT}, ["name", "title", "data"]), min_level=Level.MEMBER)
+         "key": _S, "size": _SIZE, "slot": _SLOT, "frame": _FRAME}, ["name", "title", "data"]), min_level=Level.MEMBER)
     async def hud_template(ctx: ToolContext, args: dict) -> str:
         hud = _hud(ctx)
         if hud is None:
@@ -83,7 +85,8 @@ def register(registry: ToolRegistry) -> None:
         if not clean:
             return "Could not build that: " + "; ".join(notes)
         hud.window("board", str(args.get("title") or args.get("name")), data={"blocks": clean},
-                   key=str(args.get("key") or args.get("name"))[:40], size=str(args.get("size") or ""), slot=str(args.get("slot") or ""))
+                   key=str(args.get("key") or args.get("name"))[:40], size=str(args.get("size") or ""), slot=str(args.get("slot") or ""),
+                   frame=str(args.get("frame") or ""))
         return "It's on the screen now." + (" Fixed: " + "; ".join(notes) if notes else "")
 
     @registry.register(_fn(
@@ -91,7 +94,7 @@ def register(registry: ToolRegistry) -> None:
         "Change one block of a board you made (by the block's id) without redrawing the rest: update a number, "
         "tick a step, move a gauge. props are the block's fields to change.",
         {"key": _S, "id": {"type": "string", "description": "the block's id"},
-         "props": {"type": "object"}}, ["key", "id", "props"]), min_level=Level.MEMBER)
+         "props": {"type": "object"}, "frame": _FRAME}, ["key", "id", "props"]), min_level=Level.MEMBER)
     async def hud_patch(ctx: ToolContext, args: dict) -> str:
         hud = _hud(ctx)
         win = hud.desk.find(str(args.get("key"))) if hud else None
@@ -99,7 +102,8 @@ def register(registry: ToolRegistry) -> None:
             return "No board with that key is on the screen."
         if not B.patch(win["data"]["blocks"], str(args.get("id")), _json(args.get("props"), {})):
             return "That board has no block with that id."
-        hud.window("board", win["title"], data=win["data"], key=win["key"], size=win["size"], slot=win["slot"])
+        hud.window("board", win["title"], data=win["data"], key=win["key"], size=win["size"], slot=win["slot"],
+                   frame=str(args.get("frame") or ""))
         return "Updated."
 
     @registry.register(_fn(

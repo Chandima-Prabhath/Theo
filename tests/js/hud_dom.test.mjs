@@ -100,8 +100,8 @@ ok(!d.querySelector('.win[data-id="5"] iframe'), "bad frame url refused");
 
 // ---- window controls
 d.querySelector('.win[data-id="2"] header button:last-child').click();
-ok(sent.at(-1).type === "close" && sent.at(-1).id === 2 && !d.querySelector('.win[data-id="2"]'), "close button");
-T.onEvent({ type: "window_close", data: { id: 3 } }); ok(!d.querySelector('.win[data-id="3"]'), "server close");
+ok(sent.at(-1).type === "close" && sent.at(-1).id === 2 && !d.querySelector('.win[data-id="2"]:not(.closing)'), "close button");
+T.onEvent({ type: "window_close", data: { id: 3 } }); ok(!d.querySelector('.win[data-id="3"]:not(.closing)'), "server close");
 
 // ---- the bot controls the screen
 T.onEvent({ type: "layout", data: { mode: "tile", key: "" } }); ok([...T.wins.values()].every(r => r.el.style.width), "tile layout");
@@ -147,5 +147,30 @@ d.querySelector("#dbg-list .drow:last-child").click(); ok([...d.querySelectorAll
 [...d.querySelectorAll("#dbg-actions .mini")].find(b => b.textContent === "Pause free time").click(); ok(sent.at(-1).type === "admin" && sent.at(-1).action === "life_pause", "admin action");
 T.view("debug"); ok(d.getElementById("view-debug").classList.contains("on"), "debug view for admins");
 
-T.onEvent({ type: "snapshot", me: ME, hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win").length === 0 && !d.getElementById("empty").classList.contains("off"), "snapshot reconciles desk");
+T.onEvent({ type: "snapshot", me: ME, hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win:not(.closing)").length === 0 && !d.getElementById("empty").classList.contains("off"), "snapshot reconciles desk");
+
+// ---- the dial replaces the sidebar
+ok(!d.getElementById("rail") && d.getElementById("dial"), "no sidebar, there is a dial");
+const hubB = d.getElementById("dial-hub"); hubB.click(); ok(d.getElementById("dial").dataset.open === "true" && hubB.getAttribute("aria-expanded") === "true", "dial opens");
+ok(d.querySelector('#dial [data-view="mind"]').style.getPropertyValue("--x") !== "", "dial items are placed on the arc");
+d.querySelector('#dial [data-view="mind"]').click(); ok(d.getElementById("view-mind").classList.contains("on") && d.getElementById("dial").dataset.open === "false" && d.getElementById("dial-label").textContent === "MIND", "dial switches view and closes");
+d.querySelector('#dial [data-view="desk"]').click();
+// ---- window frames and new widgets
+T.onEvent({ type: "window", data: { id: 40, kind: "board", title: "w", body: "", by: "theo", frame: "neon", data: { blocks: [
+  { type: "weather", place: "Colombo", temp: "31", unit: "C", condition: "rain", high: "32", low: "26", humidity: "80", wind: "12 km/h", forecast: [{ day: "Tue", temp: "30", condition: "storm" }] },
+  { type: "timer", mode: "pomodoro", seconds: 300, work: 25, rest: 5, label: "" },
+  { type: "terminal", lines: ["hello <b>x</b>"], title: "log", prompt: "$" },
+  { type: "radar", axes: [{ label: "a", value: 50 }, { label: "b", value: 80 }, { label: "c", value: 30 }], name: "" },
+  { type: "heatmap", rows: [[1, 2, 3], [3, 2, 1]], row_labels: ["x", "y"], col_labels: [] },
+  { type: "poll", question: "q", options: [{ label: "A", votes: 2 }, { label: "B", votes: 1 }] },
+  { type: "sticky", text: "note <i>1</i>", title: "t", color: "pink" }, { type: "orbit", center: "me", items: ["a", "b", "c"] },
+  { type: "nowplaying", title: "Song", artist: "Band", progress: 40, image: "" }, { type: "ticker", items: ["one", "two"] },
+  { type: "rating", label: "r", value: 3.5, max: 5 }, { type: "badge", text: "ok", tone: "good" }, { type: "avatars", items: [{ name: "Sam", role: "dev" }] },
+  { type: "worldclock", zones: [{ label: "Tokyo", tz: "Asia/Tokyo" }] }, { type: "equalizer", bars: 10, label: "vibe", active: true } ] } } });
+const wd = d.querySelector('.win[data-id="40"]');
+ok(wd && wd.dataset.frame === "neon", "frame applied");
+ok(["b-weather", "b-timer", "b-term", "b-radar", "b-heat", "b-poll", "b-sticky", "b-orbit", "b-np", "b-ticker", "b-rating", "b-badge", "b-avatars", "b-world", "b-eq"].every(c => wd.querySelector("." + c)), "all new widgets drew");
+ok(!wd.querySelector(".b-term b") && !wd.querySelector(".b-sticky i"), "widget text is never parsed as html");
+const pollBtn = wd.querySelector(".b-poll button"); pollBtn.click(); ok(sent.at(-1).type === "say" && sent.at(-1).text === "I vote: A", "poll sends the choice");
+const tgo = wd.querySelector(".b-timer .b-btn"); tgo.click(); ok(tgo.textContent === "Pause", "timer starts"); tgo.click();
 console.log(fail ? fail + " failed" : "all ok"); process.exit(fail ? 1 : 0);

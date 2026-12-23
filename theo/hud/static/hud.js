@@ -24,22 +24,24 @@
   function setLink(up) { document.body.dataset.link = up ? "up" : "down"; $("link").textContent = up ? "LINK ONLINE" : "LINK DOWN"; applyAccent(); }
   function setUi(ui) {
     ui = ui || {}; S.accent = ui.accent || "";
-    $("deskwrap").className = "scene-" + (ui.scene || "aurora"); applyAccent();
+    const sc = ui.scene || "grid"; $("deskwrap").className = "scene-" + sc; document.body.dataset.scene = sc; applyAccent();
   }
   function setMe(me) {
     S.me = me; if (!me) return;
     $("who-name").textContent = me.name; $("who-level").textContent = me.label; $("who-ico").textContent = (me.name || "?").slice(0, 1).toUpperCase();
-    $("rail-debug").hidden = !me.admin; if (!me.admin && S.view === "debug") view("desk");
+    $("rail-debug").hidden = !me.admin; dialLayout(); if (!me.admin && S.view === "debug") view("desk");
   }
   function view(name) {
     S.view = name; document.body.dataset.view = name;
     document.querySelectorAll(".view").forEach(v => v.classList.toggle("on", v.id === "view-" + name));
-    document.querySelectorAll("#rail [data-view]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.view === name)));
+    document.querySelectorAll("#dial [data-view]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.view === name)));
+    $("dial-label").textContent = name.toUpperCase();
     if (name === "desk") relayoutSoon();
   }
   function toast(d) {
     const t = el("div", "toast " + (d.tone || "info")); if (d.title) t.append(el("b", "", d.title)); t.append(document.createTextNode(d.text || ""));
-    $("toasts").append(t); setTimeout(() => t.remove(), d.ms || 6000); while ($("toasts").children.length > 5) $("toasts").firstChild.remove();
+    const ms = d.ms || 6000; t.style.setProperty("--ms", ms + "ms");
+    $("toasts").append(t); setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 320); }, ms); while ($("toasts").children.length > 5) $("toasts").firstChild.remove();
   }
 
   // ------------------------------------------------------------------ call
@@ -117,6 +119,7 @@
       if (!taken.some(r => x < r.x + r.w + m && x + w + m > r.x && y < r.y + r.h + m && y + h + m > r.y)) return { x, y };
     const n = taken.length; return { x: m + (n * 28) % Math.max(60, W - w), y: m + (n * 28) % Math.max(60, H - h) };
   }
+  function tween(rec) { rec.el.classList.add("tween"); clearTimeout(rec.tweenT); rec.tweenT = setTimeout(() => rec.el.classList.remove("tween"), 700); }
   function setRect(rec, r) { const s = rec.el.style; s.left = Math.round(r.x) + "px"; s.top = Math.round(r.y) + "px"; s.width = Math.round(r.w) + "px"; s.height = Math.round(r.h) + "px"; }
   const front = (rec) => { rec.el.style.zIndex = ++zTop; };
   const remember = (rec) => { layout[rec.w.id] = rectOf(rec); saveLayout(); };
@@ -136,10 +139,10 @@
   function drag(rec, header) {
     header.addEventListener("pointerdown", (ev) => {
       if (narrow() || ev.target.closest("button") || rec.el.classList.contains("max")) return;
-      front(rec); header.setPointerCapture(ev.pointerId); header.style.cursor = "grabbing";
+      front(rec); header.setPointerCapture(ev.pointerId); header.style.cursor = "grabbing"; rec.el.classList.add("dragging");
       const sx = ev.clientX, sy = ev.clientY, ox = rec.el.offsetLeft, oy = rec.el.offsetTop;
       const move = (e) => { const { W, H } = dims(); rec.el.style.left = Math.max(-rec.el.offsetWidth + 80, Math.min(W - 80, ox + e.clientX - sx)) + "px"; rec.el.style.top = Math.max(0, Math.min(H - 36, oy + e.clientY - sy)) + "px"; };
-      const up = () => { header.removeEventListener("pointermove", move); header.removeEventListener("pointerup", up); header.style.cursor = ""; remember(rec); };
+      const up = () => { header.removeEventListener("pointermove", move); header.removeEventListener("pointerup", up); header.style.cursor = ""; rec.el.classList.remove("dragging"); remember(rec); };
       header.addEventListener("pointermove", move); header.addEventListener("pointerup", up);
     });
   }
@@ -161,7 +164,7 @@
     const body = el("div", "body"), grip = el("div", "grip"); root.append(head, body, grip);
     const rec = { el: root, w, ttl, ico, body, pin };
     pin.onclick = () => send({ type: "pin", id: rec.w.id, pinned: !rec.w.pinned });
-    max.onclick = () => { root.classList.toggle("max"); front(rec); };
+    max.onclick = () => { tween(rec); root.classList.toggle("max"); front(rec); };
     head.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) max.onclick(); });
     x.onclick = () => { send({ type: "close", id: rec.w.id }); removeWindow(rec.w.id); };
     root.addEventListener("pointerdown", () => front(rec)); drag(rec, head); resize(rec, grip);
@@ -170,6 +173,7 @@
   function fill(rec) {
     const w = rec.w, b = rec.body; b.replaceChildren(); b.className = "body";
     rec.ico.textContent = ICONS[w.kind] || "¶"; rec.ttl.textContent = w.title; rec.el.setAttribute("aria-label", w.title);
+    if (w.frame) rec.el.dataset.frame = w.frame; else delete rec.el.dataset.frame;
     rec.el.classList.toggle("by-you", w.by === "you"); rec.pin.classList.toggle("on", !!w.pinned);
     const lines = (w.body || "").split("\n");
     switch (w.kind) {
@@ -239,11 +243,15 @@
   }
   function upsertWindow(w) {
     let rec = wins.get(w.id);
-    if (!rec) { rec = makeWindow(w); wins.set(w.id, rec); deskEl.append(rec.el); rec.w = w; fill(rec); place(rec); front(rec); }
-    else { rec.w = w; fill(rec); }
+    if (!rec) { rec = makeWindow(w); wins.set(w.id, rec); deskEl.append(rec.el); rec.w = w; fill(rec); place(rec); front(rec); rec.el.classList.add("fresh"); setTimeout(() => rec.el.classList.remove("fresh"), 1400); }
+    else { rec.w = w; fill(rec); rec.el.classList.add("fresh"); setTimeout(() => rec.el.classList.remove("fresh"), 1300); }
     updateEmpty();
   }
-  function removeWindow(id) { const rec = wins.get(id); if (rec) { rec.el.remove(); wins.delete(id); delete layout[id]; saveLayout(); } updateEmpty(); }
+  function removeWindow(id) {
+    const rec = wins.get(id);
+    if (rec) { wins.delete(id); delete layout[id]; saveLayout(); if (reduce) rec.el.remove(); else { rec.el.classList.add("closing"); setTimeout(() => rec.el.remove(), 280); } }
+    updateEmpty();
+  }
   function updateEmpty() { $("empty").classList.toggle("off", wins.size > 0); $("wincount").textContent = wins.size ? wins.size + " window" + (wins.size > 1 ? "s" : "") : ""; }
   function loadDesk(list) {
     const ids = new Set((list || []).map(w => w.id));
@@ -256,7 +264,7 @@
   const live = () => [...wins.values()].map(r => { r.el.classList.remove("max"); return r; });
   function arrange(mode, key) {
     const all = live(); if (!all.length) return; const { W, H } = dims(), m = 10;
-    layout = {};
+    layout = {}; all.forEach(tween);
     if (mode === "tile") {
       const cols = Math.ceil(Math.sqrt(all.length * W / H)), rows = Math.ceil(all.length / cols), cw = (W - m * (cols + 1)) / cols, ch = (H - m * (rows + 1)) / rows;
       all.forEach((r, i) => { const c = i % cols, ro = Math.floor(i / cols); setRect(r, { x: m + c * (cw + m), y: m + ro * (ch + m), w: cw, h: ch }); });
@@ -403,15 +411,50 @@
     if (/^\/(debug|mind|call|desk)\b/i.test(t)) return view(t.slice(1).toLowerCase());
     send({ type: "say", text: t });
   });
-  document.querySelectorAll("#rail [data-view]").forEach(b => { b.onclick = () => view(b.dataset.view); });
-  $("btn-palette").onclick = palOpen; $("btn-logout").onclick = logout;
-  $("btn-tile").onclick = () => arrange("tile"); $("btn-cascade").onclick = () => arrange("cascade"); $("btn-tidy").onclick = () => arrange("tidy");
-  $("btn-closeall").onclick = () => [...wins.values()].forEach(r => { if (!r.w.pinned) { send({ type: "close", id: r.w.id }); removeWindow(r.w.id); } });
+  document.querySelectorAll("#dial [data-view]").forEach(b => { b.onclick = () => { view(b.dataset.view); dialOpen(false); }; });
+  $("btn-palette").onclick = palOpen; $("dial-palette").onclick = () => { dialOpen(false); palOpen(); }; $("btn-logout").onclick = logout;
+  const tool = (fn) => () => { view("desk"); fn(); dialOpen(false); };
+  $("btn-tile").onclick = tool(() => arrange("tile")); $("btn-cascade").onclick = tool(() => arrange("cascade")); $("btn-tidy").onclick = tool(() => arrange("tidy"));
+  $("btn-closeall").onclick = tool(() => [...wins.values()].forEach(r => { if (!r.w.pinned) { send({ type: "close", id: r.w.id }); removeWindow(r.w.id); } }));
   $("rail-scenes").onclick = () => { const m = $("scenes-menu"); m.replaceChildren(); if (!S.scenes.length) m.append(el("div", "muted", "No saved scenes. Ask Theo to save one, or use the palette."));
     S.scenes.forEach(n => { const b = el("button", "", n); b.onclick = () => { send({ type: "scene", action: "load", name: n }); m.hidden = true; }; m.append(b); }); m.hidden = !m.hidden; };
   document.addEventListener("pointerdown", (e) => { const m = $("scenes-menu"); if (!m.hidden && !m.contains(e.target) && e.target.closest("#rail-scenes") == null) m.hidden = true; });
   window.addEventListener("resize", relayoutSoon);
   dbgFilters(); dbgActions(); dbgStats();
+
+  // ------------------------------------------------------------------ the dial
+  const dial = $("dial"), hub = $("dial-hub");
+  function dialLayout() {
+    // two quarter-circle rings fanning up and to the right from the hub (bottom-left corner)
+    [[1, 104], [2, 178]].forEach(([ring, radius]) => {
+      const items = [...dial.querySelectorAll('.d-item[data-ring="' + ring + '"]')].filter(b => !b.hidden);
+      items.forEach((b, k) => {
+        const a = (items.length === 1 ? 45 : (k / (items.length - 1)) * 90) * Math.PI / 180, off = b.classList.contains("tool") ? 19 : 22;
+        const x = Math.sin(a) * radius, y = -Math.cos(a) * radius;
+        b.style.setProperty("--x", Math.round(x) + "px"); b.style.setProperty("--y", Math.round(y) + "px"); b.style.setProperty("--i", String(k + (ring === 2 ? 4 : 0)));
+        b.style.marginLeft = (22 - off) + "px"; b.style.marginTop = (22 - off) + "px";
+      });
+    });
+  }
+  let dialTimer = 0;
+  function dialOpen(on) {
+    clearTimeout(dialTimer); dial.dataset.open = String(!!on); hub.setAttribute("aria-expanded", String(!!on)); hub.setAttribute("aria-label", on ? "Close navigation" : "Open navigation"); if (on) dialLayout();
+  }
+  hub.onclick = () => dialOpen(dial.dataset.open !== "true");
+  dial.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { clearTimeout(dialTimer); dialTimer = setTimeout(() => dialOpen(true), 140); } });
+  dial.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") { clearTimeout(dialTimer); dialTimer = setTimeout(() => dialOpen(false), 520); } });
+  hub.addEventListener("wheel", (e) => {   // scroll the hub to flip through the views
+    e.preventDefault(); const names = [...dial.querySelectorAll("[data-view]")].filter(b => !b.hidden).map(b => b.dataset.view), i = names.indexOf(S.view);
+    view(names[(i + (e.deltaY > 0 ? 1 : names.length - 1)) % names.length]);
+  }, { passive: false });
+  document.addEventListener("pointerdown", (e) => { if (dial.dataset.open === "true" && !dial.contains(e.target)) dialOpen(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && dial.dataset.open === "true") return dialOpen(false);
+    if (e.altKey && /^[1-4]$/.test(e.key)) { const b = [...dial.querySelectorAll("[data-view]")].filter(x => !x.hidden)[Number(e.key) - 1]; if (b) { e.preventDefault(); view(b.dataset.view); } }
+  });
+  dialLayout();
+  const tele = $("telemetry"); const tick = () => { const d = new Date(); tele.textContent = "SYS " + d.toLocaleTimeString([], { hour12: false }) + " · " + (S.me ? S.me.label : "guest"); };
+  tick(); setInterval(tick, 1000);
 
   // ------------------------------------------------------------------ the orb
   const cvBig = $("orb"), cvMini = $("orb-mini");

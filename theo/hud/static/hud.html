@@ -7,34 +7,26 @@
 <link rel="stylesheet" href="/static/hud.css">
 </head>
 <body data-state="idle" data-link="down" data-view="desk">
+<div id="backdrop" aria-hidden="true">
+  <div class="bg-glow"></div><div class="bg-floor"></div><div class="bg-grid"></div><div class="bg-grid2"></div>
+  <div class="bg-scan"></div><div class="bg-vignette"></div><div class="bg-grain"></div>
+</div>
+<div class="hudframe" aria-hidden="true"><i class="c tl"></i><i class="c tr"></i><i class="c bl"></i><i class="c br"></i>
+  <i class="ticks t"></i><i class="ticks b"></i><span class="telemetry" id="telemetry"></span></div>
 <div class="shell">
-  <header class="bar">
-    <canvas id="orb-mini" width="120" height="120" aria-hidden="true"></canvas>
+  <header class="topbar">
     <div class="brand"><h1>THEO</h1><span class="pill" id="stateword">idle</span></div>
     <div id="activity" aria-live="polite"></div>
+    <span class="muted" id="wincount"></span>
     <button class="kbd" id="btn-palette" title="Command palette (Ctrl/⌘ K)"><span>Commands</span><kbd>Ctrl K</kbd></button>
     <div class="who" id="who" title="You are logged in as this Discord user"><span class="avatar" id="who-ico">?</span><span id="who-name">…</span><small id="who-level"></small>
       <button class="mini" id="btn-logout" title="Log out of this browser">Log out</button></div>
     <span class="link" id="link">LINK DOWN</span>
   </header>
 
-  <nav class="rail" id="rail" aria-label="Views">
-    <button data-view="desk" aria-selected="true" title="Desk: windows Theo and you can use"><i>◫</i><span>Desk</span></button>
-    <button data-view="call" aria-selected="false" title="The call"><i>◉</i><span>Call</span></button>
-    <button data-view="mind" aria-selected="false" title="Her inner life"><i>✦</i><span>Mind</span></button>
-    <button data-view="debug" aria-selected="false" id="rail-debug" hidden title="Debug console (admins)"><i>⌘</i><span>Debug</span></button>
-    <div class="spacer"></div>
-    <button id="rail-scenes" title="Saved scenes"><i>▤</i><span>Scenes</span></button>
-  </nav>
-
   <main class="stage">
     <section class="view on" id="view-desk">
-      <div class="deskbar" id="deskbar">
-        <button class="mini" id="btn-tile">Tile</button><button class="mini" id="btn-cascade">Cascade</button>
-        <button class="mini" id="btn-tidy">Tidy</button><button class="mini" id="btn-closeall">Clear</button>
-        <span class="grow"></span><span class="muted" id="wincount"></span>
-      </div>
-      <div id="deskwrap" class="scene-aurora">
+      <div id="deskwrap" class="scene-grid">
         <div id="desk"></div>
         <div id="empty"><div><canvas id="orb" width="900" height="900" aria-hidden="true"></canvas>
           <p id="hint">Ask me to look something up, build a dashboard, or just talk.</p></div></div>
@@ -81,6 +73,23 @@
     <button type="submit">Send</button>
   </form>
 </div>
+<nav class="dial" id="dial" aria-label="Navigation dial" data-open="false">
+  <svg class="dial-arcs" viewBox="-220 -220 440 440" aria-hidden="true"><circle class="arc a1" r="104"/><circle class="arc a2" r="178"/></svg>
+  <div class="dial-items" id="dial-items">
+    <button class="d-item" data-ring="1" data-view="desk" aria-selected="true"><i>◫</i><span class="lbl">Desk</span></button>
+    <button class="d-item" data-ring="1" data-view="call" aria-selected="false"><i>◉</i><span class="lbl">Call</span></button>
+    <button class="d-item" data-ring="1" data-view="mind" aria-selected="false"><i>✦</i><span class="lbl">Mind</span></button>
+    <button class="d-item" data-ring="1" data-view="debug" id="rail-debug" aria-selected="false" hidden><i>⌘</i><span class="lbl">Debug</span></button>
+    <button class="d-item tool" data-ring="2" id="rail-scenes"><i>▤</i><span class="lbl">Scenes</span></button>
+    <button class="d-item tool" data-ring="2" id="btn-tile"><i>▦</i><span class="lbl">Tile</span></button>
+    <button class="d-item tool" data-ring="2" id="btn-cascade"><i>❐</i><span class="lbl">Cascade</span></button>
+    <button class="d-item tool" data-ring="2" id="btn-tidy"><i>⁘</i><span class="lbl">Tidy</span></button>
+    <button class="d-item tool" data-ring="2" id="btn-closeall"><i>⌫</i><span class="lbl">Clear</span></button>
+    <button class="d-item tool" data-ring="2" id="dial-palette"><i>⌕</i><span class="lbl">Commands</span></button>
+  </div>
+  <button class="dial-hub" id="dial-hub" aria-expanded="false" aria-label="Open navigation" title="Navigate (scroll to switch view)">
+    <canvas id="orb-mini" width="120" height="120" aria-hidden="true"></canvas><span id="dial-label">DESK</span></button>
+</nav>
 <div id="toasts" aria-live="polite"></div>
 <div id="palette" class="palette" hidden><div class="pal-box"><input id="pal-input" placeholder="Type a command…" aria-label="Command"><div id="pal-list" role="listbox"></div></div></div>
 <div id="scenes-menu" class="menu" hidden></div>
