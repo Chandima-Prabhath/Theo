@@ -44,6 +44,7 @@ from theo.web import WebClient, WebError
 from urllib.parse import urlparse
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
+from theo.computer.workspace import open_workspace
 from theo.voice.router import TTSRouter, sniff_ext
 from theo.voice.spoken import speakable
 from theo.voice.voices import VoiceCatalog
@@ -80,6 +81,8 @@ class TheoBot(commands.Bot):
         self.tts = TTSRouter(cfg, self.voices)
         self._bg_tasks: set[asyncio.Task] = set()
         self._wire_pacer()
+        self.workspace = (open_workspace(cfg.workspace_path, file_cap=cfg.workspace_file_cap, total_cap=cfg.workspace_total_cap)
+                          if cfg.workspace_enabled else None)
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict = {}

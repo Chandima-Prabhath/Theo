@@ -415,3 +415,16 @@ def test_episode_out_of_budget_ends_with_a_handoff_not_a_cutoff(tmp_path):
     eps = bot.life.store._all("SELECT reflection FROM episodes ORDER BY id DESC LIMIT 1")
     assert nim.sizes == [True, False]  # one real step, then the no-tools hand-off
     assert "paused: token budget" in eps[0]["reflection"] and "Next time" in eps[0]["reflection"]
+
+
+def test_every_episode_ends_with_a_snapshot_of_her_computer(tmp_path):
+    from theo.computer.workspace import Workspace
+
+    nim = FakeNim(NIMResponse(content="Thought about patience for a while."))
+    bot = make_bot(tmp_path, nim)
+    bot.workspace = Workspace(tmp_path / "pc")
+    bot.workspace.write("notes/idea.md", "patience")
+    run(bot.life.live("reflect"))
+    top = bot.workspace.log(1)[0]
+    assert top["subject"].startswith("reflect:") and top["meta"]["urge"] == "reflect" and "patience" in top["meta"]["reflection"]
+    assert bot.workspace.status()["unsaved"] == 0

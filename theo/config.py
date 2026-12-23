@@ -175,6 +175,10 @@ class Config:
     pacer_latency_lo_s: float = 3.0
     pacer_db_path: str = "pacer_state.db"
     episode_tpm: int = 9000
+    workspace_enabled: bool = True
+    workspace_path: str = "/srv/theo/workspace"
+    workspace_file_cap: int = 262144
+    workspace_total_cap: int = 52428800
     episode_wall_s: float = 45.0
     filler_after_s: float = 5.0  # say "One moment" if the LLM takes longer (0 = off)
     turn_timeout_s: float = 90.0  # hard cap for one whole turn
@@ -274,6 +278,10 @@ class Config:
             pacer_latency_lo_s=_float("PACER_LATENCY_LO_S", 3.0),
             pacer_db_path=os.environ.get("PACER_DB_PATH", "pacer_state.db").strip(),
             episode_tpm=int(_float("EPISODE_TPM", 9000)),
+            workspace_enabled=os.environ.get("WORKSPACE", "1").strip().lower() not in ("0", "false", "no", "off"),
+            workspace_path=os.environ.get("WORKSPACE_PATH", "/srv/theo/workspace").strip(),
+            workspace_file_cap=int(_float("WORKSPACE_FILE_CAP", 262144)),
+            workspace_total_cap=int(_float("WORKSPACE_TOTAL_CAP", 52428800)),
             episode_wall_s=_float("EPISODE_WALL_S", 45.0),
             filler_after_s=_float("FILLER_AFTER_S", 5.0),
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),

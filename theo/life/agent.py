@@ -480,6 +480,7 @@ class LifeLoop:
         if ep.cancelled():
             self.publish()
             self.store.add_episode(urge, used, "(interrupted: someone started talking)", time.monotonic() - started, False, self.drives.mood())
+            await self._snapshot(urge, used, "(interrupted)", started)
             return
         try:
             reflection = clean_reflection(ep.result())
@@ -509,12 +510,30 @@ class LifeLoop:
             note = f"(paused: {self.paused_for}) {note}"
         self.store.add_episode(urge, used, note, time.monotonic() - started, ok and bool(reflection) and not repeat, self.drives.mood())
         self.store.set("drives", self.drives.dump())
+        await self._snapshot(urge, used, reflection, started)
         hud = getattr(self.bot, "hud", None)
         if hud is not None:
             hud.debug("life", f"{urge}: {reflection[:100] or 'nothing'}", urge=urge, tools=used, repeat=repeat,
                       seconds=round(time.monotonic() - started, 1), vitals=self.drives.vitals(), reflection=reflection)
         self.publish()
         log.info("free time: %s%s -> %s", urge, " (repeat)" if repeat else "", reflection[:120])
+
+    async def _snapshot(self, urge: str, used: list[str], reflection: str, started: float) -> None:
+        """One commit per episode: the whole idle life becomes a timeline she (and the owner) can scroll back through."""
+        ws = getattr(self.bot, "workspace", None)
+        if ws is None:
+            return
+        pacer = getattr(getattr(self.bot, "nim", None), "pacer", None)
+        meta = {"urge": urge, "tools": used, "reflection": reflection[:200], "seconds": round(time.monotonic() - started, 1)}
+        if getattr(self, "paused_for", None):
+            meta["paused"] = self.paused_for
+        if pacer is not None:
+            snap = pacer.snapshot()
+            meta["pacing"] = {k: snap[k] for k in ("rpm_used", "tpm_used", "latency_avg", "backoff", "timeouts")}
+        try:
+            await asyncio.to_thread(ws.snapshot, f"{urge}: {reflection[:60] or 'quiet'}", meta)
+        except Exception:  # noqa: BLE001 - history is a bonus; never let it break her day
+            log.exception("workspace snapshot failed")
 
     def _seed(self, urge: str) -> str:
         """Where this episode starts: a fresh seed, or (sometimes) one of her interests she hasn't covered."""

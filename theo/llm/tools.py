@@ -645,6 +645,8 @@ def build_default_registry() -> ToolRegistry:
     from theo.llm import discord_tools, web_tools  # imported here: they need ToolRegistry from this module
 
     web_tools.register(registry)
+    from theo.computer import tools as computer_tools
+    computer_tools.register(registry)
     life_tools.register(registry)
     hud_tools.register(registry)
     discord_tools.register(registry)
