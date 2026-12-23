@@ -9,7 +9,7 @@ import requests
 from theo.config import Config
 from theo.llm import client as client_mod
 from theo.llm.client import NIMClient, NIMResponse
-from theo.llm.pacer import (EpisodeBudget, LLMPacer, PacerWouldBlock, handoff, has_media, use_episode)
+from theo.llm.pacer import (Episode, EpisodeBudget, LLMPacer, PacerWouldBlock, handoff, has_media, use_episode)
 
 
 class Clock:
@@ -71,9 +71,14 @@ def test_soft_throttle_backs_off_then_recovers():
         call(p, clk, latency=lat)
     assert p.snapshot()["backoff"], "median latency above 4s must trigger a backoff"
     before = len(clk.slept)
-    t = p.acquire(10)
-    assert any(2.0 <= s <= 6.5 for s in clk.slept[before:]) and t.waited_for == "soft throttle"
+    t = p.acquire(10)  # someone is waiting on an answer: never slowed by the soft throttle
+    assert t.slept == 0
     p.done(t, {"total_tokens": 10}, 0.1)
+    with use_episode(Episode(budget=9000, wall_s=45)):  # her free time is
+        before = len(clk.slept)
+        t = p.acquire(10)
+        assert any(2.0 <= s <= 6.5 for s in clk.slept[before:]) and t.waited_for == "soft throttle"
+        p.done(t, {"total_tokens": 10}, 0.1)
 
     p2, clk2 = make()
     for lat in [7, 6, 5, 4, 3, 2, 2]:

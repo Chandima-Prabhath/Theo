@@ -87,7 +87,8 @@ class Desk:
             return
         if isinstance(rows, dict):  # newer format: windows + scenes + look
             self.scenes = {k: v for k, v in (rows.get("scenes") or {}).items() if isinstance(v, list)}
-            self.ui.update({k: v for k, v in (rows.get("ui") or {}).items() if k in self.ui and isinstance(v, str)})
+            # the accent is not restored: blue is the house colour, and a one-off mood colour must not stick
+            self.ui.update({k: v for k, v in (rows.get("ui") or {}).items() if k in self.ui and k != "accent" and isinstance(v, str)})
             rows = rows.get("windows") or []
         for w in rows if isinstance(rows, list) else []:
             if isinstance(w, dict) and w.get("kind") in KINDS and isinstance(w.get("id"), int):

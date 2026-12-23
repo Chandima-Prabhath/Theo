@@ -158,6 +158,23 @@ class TTSRouter:
             plan.append("edge")
         return plan
 
+    async def _phonon_whole(self, text: str, voice: str) -> bytes:
+        """Whole-clip Phonon synthesis that takes its turn (the server does one request at a time), waits out
+        "busy" answers and retries one real failure, so a busy moment never sends the HUD voice to Edge."""
+        async with self._phonon_gate:
+            busy, tries, last = 0, 0, None
+            while tries < 2:
+                try:
+                    return await asyncio.to_thread(self.phonon.synthesize_sync, text, voice)
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+                    if ("429" in str(exc) or "busy" in str(exc)) and busy < 8:
+                        busy += 1
+                        await asyncio.sleep(0.25 * busy)
+                        continue
+                    tries += 1
+            raise last  # type: ignore[misc]
+
     async def synthesize(self, text: str, language: str | None = None, *, voice: str | None = None) -> bytes:
         plan = self._plan(language, voice)
         explicit_phonon = bool(voice) and voice.lower().startswith(PHONON_PREFIX)
@@ -167,19 +184,23 @@ class TTSRouter:
             try:
                 if engine == "phonon":
                     wanted = voice if explicit_phonon else self._phonon_choice()
-                    audio = await asyncio.to_thread(self.phonon.synthesize_sync, text, wanted)
+                    audio = await self._phonon_whole(text, wanted)
                 else:
                     edge_voice = voice if voice and not explicit_phonon else None
                     audio = await self.edge.synthesize(text, language, voice=edge_voice)
             except Exception as exc:  # noqa: BLE001
                 last = exc
                 if engine == "phonon":
-                    self._down_until["phonon"] = time.monotonic() + self.cfg.llm_cooldown_s
+                    self._phonon_fails = getattr(self, "_phonon_fails", 0) + 1
+                    if self._phonon_fails >= 2:
+                        self._down_until["phonon"] = time.monotonic() + self.cfg.llm_cooldown_s
                 if i + 1 < len(plan):
                     log.warning("tts %s failed (%s); falling back to %s", engine, exc, plan[i + 1])
                 continue
             if audio:
                 self._down_until.pop(engine, None)
+                if engine == "phonon":
+                    self._phonon_fails = 0
                 self.last_engine = engine
                 self.last_latency_s = time.monotonic() - t0
                 return audio

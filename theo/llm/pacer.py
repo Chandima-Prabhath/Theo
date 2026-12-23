@@ -272,7 +272,7 @@ class LLMPacer:
         waits: list[tuple[float, str]] = []
         if self._backoff_until > now:
             waits.append((self._backoff_until - now, "timeout backoff"))
-        if self._backoff:
+        if self._backoff and _episode.get() is not None:  # free time eases off; someone waiting on an answer never does
             waits.append((self._rng.uniform(2.0, 5.0), "soft throttle"))
         used = sum(e["tokens"] for e in self._events)
         if used + est > self.tpm and self._events:

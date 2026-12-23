@@ -13,8 +13,8 @@ from theo.hud import blocks as B
 from theo.hud.bus import FRAMES, SIZES, SLOTS
 from theo.llm.tools import ToolContext, ToolRegistry
 
-ACCENTS = {"cyan": "#5ee6ff", "violet": "#a78bfa", "pink": "#ff7ac6", "lime": "#b6f35c", "amber": "#ffc857",
-           "coral": "#ff6b6b", "mint": "#4df0b4", "blue": "#6aa8ff"}
+ACCENTS = {"blue": "#5b9dff", "cyan": "#5ee6ff", "violet": "#a78bfa", "pink": "#ff7ac6", "lime": "#b6f35c", "amber": "#ffc857",
+           "coral": "#ff6b6b", "mint": "#4df0b4"}
 SCENES = ("aurora", "grid", "void", "sunset", "matrix", "plain")
 LAYOUTS = ("tile", "cascade", "focus", "tidy")
 VIEWS = ("desk", "call", "mind")

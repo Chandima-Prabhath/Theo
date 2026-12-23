@@ -158,8 +158,9 @@ def test_router_falls_back_to_edge_and_cools_phonon_down(phonon):
 
     r.edge.synthesize = fake_edge
     assert asyncio.run(r.synthesize("hi", "en")) == b"ID3mp3" and r.last_engine == "edge"
+    asyncio.run(r.synthesize("hi again", "en"))  # a second failure in a row puts Phonon on cooldown
     n = len(phonon.requests)
-    asyncio.run(r.synthesize("hi again", "en"))
+    asyncio.run(r.synthesize("and again", "en"))
     assert len(phonon.requests) == n  # cooled down; went straight to Edge
 
 
