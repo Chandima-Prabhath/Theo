@@ -2,12 +2,12 @@
 :root {
   --bg: #060811; --bg2: #0a0e1a; --glass: rgba(12, 18, 34, .62); --glass2: rgba(22, 30, 52, .55); --solid: #0f1526;
   --ink: #e8f0ff; --dim: #8b9cc0; --faint: #53627f; --line: rgba(150, 180, 255, .14); --line2: rgba(150, 180, 255, .28);
-  --accent: #5ee6ff; --accent-rgb: 94, 230, 255; --good: #4df0b4; --warn: #ffc857; --bad: #ff6b6b; --info: #6aa8ff; --violet: #a78bfa;
+  --accent: #5b9dff; --accent-rgb: 91, 157, 255; --good: #4df0b4; --warn: #ffc857; --bad: #ff6b6b; --info: #6aa8ff; --violet: #a78bfa;
   --r: 14px; --ease: cubic-bezier(.22,.9,.24,1); --spring: cubic-bezier(.34,1.45,.5,1); --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 body[data-state="thinking"] { --accent: #ffc857; --accent-rgb: 255, 200, 87; }
-body[data-state="speaking"] { --accent: #4df0b4; --accent-rgb: 77, 240, 180; }
+body[data-state="speaking"] { --accent: #7ab8ff; --accent-rgb: 122, 184, 255; }
 body[data-link="down"] { --accent: #ff6b6b; --accent-rgb: 255, 107, 107; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); overflow: hidden; }

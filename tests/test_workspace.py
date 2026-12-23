@@ -136,3 +136,19 @@ def test_tools_work_through_the_registry(ws):
     assert "unsaved" in call("computer_status")
     no_pc = ToolContext(bot=NS(), level=Level.TRUSTED)
     assert "isn't switched on" in asyncio.run(reg.execute("fs_list", {}, no_pc))
+
+
+def test_fs_tools_tree_and_folder_read(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from theo.computer.workspace import Workspace
+    from theo.computer.tools import register
+    from theo.llm.tools import ToolRegistry
+    ws = Workspace(tmp_path / "w")
+    ws.write("projects/a/notes.md", "hi")
+    reg = ToolRegistry(); register(reg)
+    ctx = SimpleNamespace(bot=SimpleNamespace(workspace=ws), level=5)
+    lst = asyncio.run(reg.execute("fs_list", {}, ctx))
+    assert "projects/a/notes.md" in lst
+    rd = asyncio.run(reg.execute("fs_read", {"path": "projects"}, ctx))
+    assert "projects/a/notes.md" in rd

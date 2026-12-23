@@ -69,6 +69,9 @@ class VmResult:
             parts.append("output:\n" + self.stdout)
         if self.stderr:
             parts.append("errors:\n" + self.stderr)
+            if any(w in self.stderr for w in ("require", "process", "fetch", "fs_", "Buffer", "module")):
+                parts.append("hint: this is plain JavaScript, not Node. Use the globals files, argv, stdin and console.log; "
+                             "save with files['name.txt'] = '...'. Use fs_write for files without running code.")
         if self.files_written:
             parts.append("saved: " + ", ".join(self.files_written))
         if self.files_rejected:

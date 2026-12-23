@@ -4,7 +4,7 @@
   const el = (tag, cls, s) => { const e = document.createElement(tag); if (cls) e.className = cls; if (s != null) e.textContent = s; return e; };
   const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); return e; };
   const safeUrl = (u) => { try { const x = new URL(u); return (x.protocol === "http:" || x.protocol === "https:") ? x.href : ""; } catch (_) { return ""; } };
-  const PALETTE = ["#5ee6ff", "#a78bfa", "#ff7ac6", "#b6f35c", "#ffc857", "#ff6b6b"];
+  const PALETTE = ["#5b9dff", "#a78bfa", "#ff7ac6", "#b6f35c", "#ffc857", "#ff6b6b"];
   const fmt = (n) => (Math.abs(n) >= 1000 ? Math.round(n).toLocaleString("en") : String(Math.round(n * 100) / 100));
 
   // **bold**, *italic*, `code`: parsed into elements, so no markup from the model is ever interpreted

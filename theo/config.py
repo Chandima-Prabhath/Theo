@@ -203,7 +203,7 @@ class Config:
             nim_temperature=_float("NIM_TEMPERATURE", 0.6),
             nim_max_tokens=_int("NIM_MAX_TOKENS", 512),
             nim_reasoning_effort=os.environ.get("NIM_REASONING_EFFORT", "none"),
-            nim_max_tool_iterations=_int("NIM_MAX_TOOL_ITERATIONS", 4),
+            nim_max_tool_iterations=_int("NIM_MAX_TOOL_ITERATIONS", 6),
             stt_language=os.environ.get("STT_LANGUAGE", "en").strip().lower(),
             stt_model=os.environ.get("STT_MODEL", "small-streaming"),
             tts_default_voice=os.environ.get(

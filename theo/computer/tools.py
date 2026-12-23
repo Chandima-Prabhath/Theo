@@ -35,20 +35,35 @@ def register(registry: ToolRegistry) -> None:
         except WorkspaceError as exc:
             return str(exc)
 
-    @registry.register(_fn("fs_list", "List the files and folders in a folder of your own computer (empty path = the top).",
+    def _tree(ws, path):
+        lines = []
+        def walk(rows, indent):
+            for r in rows:
+                if r["type"] == "dir":
+                    lines.append(f"{indent}[dir] {r['path']}/")
+                    walk(r.get("children", []), indent + "  ")
+                else:
+                    lines.append(f"{indent}{r['path']}  ({r['size']} bytes)")
+        walk(ws.tree(path, 3), "")
+        return "\n".join(lines[:200]) or "(empty)"
+
+    @registry.register(_fn("fs_list", "Show everything in a folder of your own computer, nested folders included, in one go (empty path = the whole computer).",
                            {"path": PATH}, []), min_level=Level.MEMBER)
     async def fs_list(ctx: ToolContext, args: dict) -> str:
-        def go(ws, path):
-            rows = ws.list(path)
-            return "\n".join(f"{'[dir] ' if r['type'] == 'dir' else ''}{r['path']}" + ("" if r["type"] == "dir" else f"  ({r['size']} bytes)")
-                             for r in rows) or "(empty)"
-        return await run(ctx, go, str(args.get("path") or ""))
+        return await run(ctx, _tree, str(args.get("path") or ""))
 
     @registry.register(_fn("fs_read", "Read a file on your computer. Give rev (from computer_log) to read how it looked then.",
                            {"path": PATH, "rev": {"type": "string", "description": "Optional earlier version, e.g. a1b2c3d or HEAD~1"}},
                            ["path"]), min_level=Level.MEMBER)
     async def fs_read(ctx: ToolContext, args: dict) -> str:
-        return await run(ctx, lambda ws, p, r: ws.read(p, r or None), str(args.get("path") or ""), str(args.get("rev") or ""))
+        def go(ws, p, r):
+            try:
+                return ws.read(p, r or None)
+            except WorkspaceError:
+                if not r and ws.resolve(p, must_exist=True).is_dir():
+                    return f"{p} is a folder. Contents:\n" + _tree(ws, p)
+                raise
+        return await run(ctx, go, str(args.get("path") or ""), str(args.get("rev") or ""))
 
     @registry.register(_fn("fs_write", "Create or replace a file on your computer. Small files; keep projects tidy.",
                            {"path": PATH, "content": {"type": "string"}}, ["path", "content"]), min_level=Level.MEMBER)
@@ -141,9 +156,11 @@ def _afford(ctx: ToolContext, est: int) -> VmResult | None:
 
 
 def register_vm(registry: ToolRegistry) -> None:
-    @registry.register(_fn("run_js", "Run a small JavaScript program on your computer (no internet, a few seconds, limited memory). "
-                           "console.log shows up as the output. The object `files` holds the files you pass in `inputs`; add or "
-                           "change entries in `files` and they are saved under `cwd`. `argv` and `stdin` are also available.",
+    @registry.register(_fn("run_js", "Run a small plain-JavaScript program in a sandbox (not Node: no require, no process, no fs, no fetch, no "
+                           "async file APIs). console.log is the output. To read files, name them in `inputs` and use the global "
+                           "object `files` (files['notes.md'] is a string). To save a file, assign it: files['out.txt'] = 'text'; "
+                           "it is written under `cwd`. `argv` (array) and `stdin` (string) are globals too. Example: "
+                           "files['hi.txt'] = 'hello ' + new Date().toISOString(); console.log('saved'). Takes several seconds. ",
                            {"source": {"type": "string"}, "stdin": {"type": "string"},
                             "inputs": {"type": "array", "items": {"type": "string"}, "description": "Workspace files to hand to the program"},
                             "cwd": {"type": "string", "description": "Folder for relative file names (default scratch)"}}, ["source"]),

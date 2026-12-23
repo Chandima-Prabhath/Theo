@@ -89,7 +89,7 @@ def _shell(title: str, body: str, status: int = 200) -> web.Response:
         "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b14;color:#dbe7ff;"
         "font:16px/1.5 system-ui,sans-serif}main{max-width:26rem;padding:2rem;text-align:center}"
         "h1{font-weight:600;font-size:1.3rem;margin:.2rem 0 .8rem}p{color:#8fa3c7}"
-        "button{margin-top:1rem;padding:.8rem 1.6rem;border:0;border-radius:999px;background:#5ee6ff;color:#04121a;"
+        "button{margin-top:1rem;padding:.8rem 1.6rem;border:0;border-radius:999px;background:#5b9dff;color:#04121a;"
         "font-weight:600;font-size:1rem;cursor:pointer}code{background:#101a30;padding:.1rem .4rem;border-radius:6px}"
         f"</style><main>{body}</main>")
     # same-origin (not no-referrer): with no-referrer browsers send "Origin: null" on the form post, which we must refuse

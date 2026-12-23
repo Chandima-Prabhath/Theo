@@ -555,7 +555,7 @@
   }
 
   // ------------------------------------------------------------------ palette & composer
-  const ACCENTS = { cyan: "#5ee6ff", violet: "#a78bfa", pink: "#ff7ac6", lime: "#b6f35c", amber: "#ffc857", coral: "#ff6b6b", mint: "#4df0b4", blue: "#6aa8ff" };
+  const ACCENTS = { cyan: "#5b9dff", violet: "#a78bfa", pink: "#ff7ac6", lime: "#b6f35c", amber: "#ffc857", coral: "#ff6b6b", mint: "#4df0b4" };
   function commands() {
     const c = [];
     ["desk", "call", "mind"].concat(S.me && S.me.admin ? ["debug"] : []).forEach(v => c.push({ t: "Go to " + v, run: () => view(v) }));
@@ -648,7 +648,7 @@
 
   // ------------------------------------------------------------------ the orb
   const cvBig = $("orb"), cvMini = $("orb-mini");
-  const color = () => getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#5ee6ff";
+  const color = () => getComputedStyle(document.body).getPropertyValue("--accent").trim() || "#5b9dff";
   function orb(cv, t, col, big) {
     const g = cv.getContext("2d"); if (!g) return; const W = cv.width, c = W / 2;
     g.clearRect(0, 0, W, W); g.lineCap = "round"; g.strokeStyle = col; g.fillStyle = col;
@@ -665,7 +665,7 @@
   function frame(ts) {
     const t = ts / 1000, c = color(); S.t += (reduce ? .05 : ({ idle: .12, listening: .35, thinking: 1.6, speaking: .7 }[S.state] || .2)) * .016;
     S.target = { idle: .05, listening: .22 + .06 * Math.sin(t * 2), thinking: .35, speaking: .45 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) }[S.state] || .1; S.level += (S.target - S.level) * .08;
-    try { orb(cvMini, t, /^#/.test(c) ? c : "#5ee6ff", false); if (!$("empty").classList.contains("off")) orb(cvBig, t, /^#/.test(c) ? c : "#5ee6ff", true); } catch (_) {}
+    try { orb(cvMini, t, /^#/.test(c) ? c : "#5b9dff", false); if (!$("empty").classList.contains("off")) orb(cvBig, t, /^#/.test(c) ? c : "#5b9dff", true); } catch (_) {}
     requestAnimationFrame(frame);
   }
   try { requestAnimationFrame(frame); } catch (_) {}
