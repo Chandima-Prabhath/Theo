@@ -18,6 +18,7 @@
     <div class="brand"><h1>THEO</h1><span class="pill" id="stateword">idle</span></div>
     <div id="activity" aria-live="polite"></div>
     <span class="muted" id="wincount"></span>
+    <button class="kbd snd" id="btn-sound" title="Hear Theo through this browser" aria-pressed="true"><span class="snd-ico"><i></i><i></i><i></i></span><span id="snd-word">Voice</span></button>
     <button class="kbd" id="btn-palette" title="Command palette (Ctrl/⌘ K)"><span>Commands</span><kbd>Ctrl K</kbd></button>
     <div class="who" id="who" title="You are logged in as this Discord user"><span class="avatar" id="who-ico">?</span><span id="who-name">…</span><small id="who-level"></small>
       <button class="mini" id="btn-logout" title="Log out of this browser">Log out</button></div>
@@ -30,7 +31,11 @@
         <div id="desk"></div>
         <div id="empty"><div><canvas id="orb" width="900" height="900" aria-hidden="true"></canvas>
           <p id="hint">Ask me to look something up, build a dashboard, or just talk.</p></div></div>
-        <div id="caption" aria-live="polite"></div>
+        <div id="caption" aria-live="polite" role="status">
+          <div class="cap-head"><span class="cap-orb"></span><span class="cap-who">THEO</span><span class="cap-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="cap-note"></span></div>
+          <div class="cap-text" id="cap-text"></div>
+          <div class="cap-bar" aria-hidden="true"><i id="cap-prog"></i></div>
+        </div>
       </div>
     </section>
 

@@ -297,3 +297,54 @@ def test_mind_and_life_events_reach_every_viewer():
     assert [e["type"] for e in got] == ["mind", "life"]
     snap = bus.snapshot()
     assert snap["mind"]["activity"] == "reading about tides" and snap["mind"]["feed"][0]["kind"] == "read"
+
+
+def test_spoken_clips_need_a_login_and_reach_only_that_server():
+    from theo.hud.auth import HudAuth
+
+    async def go():
+        bus, auth = HudBus(), HudAuth()
+        client = TestClient(TestServer(build_app(bus, auth)))
+        await client.start_server()
+        try:
+            bus.session_started(1, "General", [])
+            bus.session_started(2, "Other", [])
+            cid = bus.clips.put(b"ID3fake", "audio/mpeg")
+            assert (await client.get("/audio/" + cid)).status == 401  # not logged in
+            await login(client, auth, principal(1, "Alex", Level.MEMBER, guild=1))
+            ws = await client.ws_connect("/ws")
+            await ws.receive_json()
+            bus.speak(2, "not for this viewer", b"zzz")
+            bus.speak(1, "Hello there.", b"ID3fake", "audio/mpeg")
+            evt = await asyncio.wait_for(ws.receive_json(), 2)
+            assert evt["type"] == "speak" and evt["data"]["text"] == "Hello there."
+            got = await client.get(evt["data"]["url"])
+            assert got.status == 200 and await got.read() == b"ID3fake" and got.headers["Content-Type"].startswith("audio/mpeg")
+            assert (await client.get("/audio/nope")).status == 404
+            bus.speak(1, "No engine answered.")  # still animates, with no url
+            evt = await asyncio.wait_for(ws.receive_json(), 2)
+            assert evt["data"]["url"] == ""
+            await ws.close()
+        finally:
+            await client.close()
+
+    run(go())
+
+
+def test_clip_store_expires_and_caps():
+    from theo.hud import clips
+
+    store = clips.ClipStore()
+    ids = [store.put(b"x", "audio/mpeg") for _ in range(clips.MAX_CLIPS + 5)]
+    assert store.get(ids[0]) is None and store.get(ids[-1]) is not None
+    store._clips[ids[-1]] = (-1e9, b"x", "audio/mpeg")  # long ago
+    assert store.get(ids[-1]) is None
+
+
+def test_spoken_excerpt_is_clean_and_whole_sentences():
+    from theo.bot import TheoBot
+
+    long = "**Sure.** " + "This is a sentence about tides. " * 30
+    out = TheoBot.spoken_excerpt(long)
+    assert "**" not in out and len(out) <= 430 and out.endswith(".")
+    assert TheoBot.spoken_excerpt("See [the docs](https://x.io/a).") == "See the docs."

@@ -44,7 +44,8 @@ from theo.web import WebClient, WebError
 from urllib.parse import urlparse
 from theo.voice.session import VoiceSession
 from theo.voice.stt import MoonshineSTT
-from theo.voice.router import TTSRouter
+from theo.voice.router import TTSRouter, sniff_ext
+from theo.voice.spoken import speakable
 from theo.voice.voices import VoiceCatalog
 
 log = logging.getLogger("theo.bot")
@@ -77,6 +78,7 @@ class TheoBot(commands.Bot):
         self.stt = MoonshineSTT(cfg)
         self.voices = VoiceCatalog()
         self.tts = TTSRouter(cfg, self.voices)
+        self._bg_tasks: set[asyncio.Task] = set()
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict = {}
@@ -337,8 +339,36 @@ class TheoBot(commands.Bot):
         except Exception:  # noqa: BLE001
             log.exception("HUD turn failed")
             reply = "Something went wrong on my side. Try again in a moment."
-        self.hud.line(guild.id, "Theo", reply or "...", role="theo")
+        self.hud.line(guild.id, "Theo", reply or "...", role="theo", speaks=bool(reply and self.cfg.hud_voice))
         self.memory.observe(member, guild, text, reply or "", [member])
+        if reply and self.cfg.hud_voice:
+            task = asyncio.create_task(self.hud_speak(guild.id, reply), name="theo-hud-speak")
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+    @staticmethod
+    def spoken_excerpt(reply: str, limit: int = 420) -> str:
+        """The part of a written reply worth saying aloud: clean text, whole sentences, not an essay."""
+        t = re.sub(r"\s+", " ", speakable(reply)).strip()
+        if len(t) <= limit:
+            return t
+        cut = t[:limit]
+        end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+        return cut[: end + 1] if end > limit // 3 else cut.rsplit(" ", 1)[0] + "."
+
+    async def hud_speak(self, guild_id: int, reply: str) -> None:
+        """Say a HUD reply through the browser; if no engine answers, the words still light up at reading pace."""
+        text = self.spoken_excerpt(reply)
+        if not text:
+            return
+        audio, mime = None, "audio/mpeg"
+        try:
+            audio = await self.tts.synthesize(text, self.cfg.stt_language) or None
+            if audio:
+                mime = "audio/wav" if sniff_ext(audio) == ".wav" else "audio/mpeg"
+        except Exception as exc:  # noqa: BLE001 - voice is a bonus; the text is already on screen
+            log.warning("HUD voice failed: %r", exc)
+        self.hud.speak(guild_id, text, audio, mime)
 
     async def _run_hud_turn(self, member, guild, text: str) -> str:
         history = self.text_histories.setdefault(f"hud{guild.id}", ConversationHistory(self.cfg.history_max_messages))

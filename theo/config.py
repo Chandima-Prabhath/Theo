@@ -115,6 +115,7 @@ class Config:
     hud_enabled: bool = False
     hud_host: str = "127.0.0.1"
     hud_port: int = 8765
+    hud_voice: bool = True  # Theo speaks through the browser when nobody is in a call
     hud_public_url: str = ""  # e.g. https://hud.example.com, used when building the /hud link
     hud_token: str = ""  # legacy, unused: the HUD now logs in with one-time passports (/hud link)
     hud_viewer_token: str = ""  # optional: a view-only shared secret for headless viewers (OBS); empty = off
@@ -242,6 +243,7 @@ class Config:
             hud_enabled=_bool("HUD_ENABLED", False),
             hud_host=os.environ.get("HUD_HOST", "127.0.0.1").strip(),
             hud_port=int(_float("HUD_PORT", 8765)),
+            hud_voice=os.environ.get("HUD_VOICE", "1").strip().lower() not in ("0", "false", "no", "off"),
             hud_public_url=os.environ.get("HUD_PUBLIC_URL", "").strip().rstrip("/"),
             hud_token=os.environ.get("HUD_TOKEN", "").strip(),
             hud_viewer_token=os.environ.get("HUD_VIEWER_TOKEN", "").strip(),
