@@ -52,16 +52,23 @@ def register(registry: ToolRegistry) -> None:
     @registry.register(_fn(
         "hud_compose",
         "Build a window on your screen out of premade blocks (preferred over raw html for anything structured). "
-        "Give the same key again to update that window in place. Blocks: " + _BLOCKS + ". "
+        "Give the same key again to update that window in place. Or pass path to show a file from your computer. Blocks: " + _BLOCKS + ". "
         "Give a block an id if you want to change it later with hud_patch. Buttons and inputs send text back to you, "
         "so you can make interactive screens (choices, forms, quizzes).",
         {"title": _S, "blocks": {"type": "array", "items": {"type": "object"}, "description": "list of blocks, each {type, ...}"},
          "key": {"type": "string", "description": "stable name so you can update it later"}, "size": _SIZE, "slot": _SLOT,
-         "frame": _FRAME, "pinned": {"type": "boolean"}}, ["title", "blocks"]), min_level=Level.MEMBER)
+         "frame": _FRAME, "pinned": {"type": "boolean"},
+         "path": {"type": "string", "description": "instead of blocks: show a file from your computer (e.g. projects/x/app.html); "
+                  "the window updates whenever you save that file"}}, ["title"]), min_level=Level.MEMBER)
     async def hud_compose(ctx: ToolContext, args: dict) -> str:
         hud = _hud(ctx)
         if hud is None:
             return "The screen is not running."
+        if args.get("path"):  # a window that shows a file from her computer and follows it as it changes
+            win = hud.file_window(str(args["path"]), str(args.get("title") or ""), key=str(args.get("key") or "")[:40] or "",
+                                  pinned=bool(args.get("pinned")), size=str(args.get("size") or ""), slot=str(args.get("slot") or ""),
+                                  frame=str(args.get("frame") or ""))
+            return "It's on the screen, showing " + win["data"]["path"] + ("" if not win["data"].get("missing") else " (but that file isn't there yet)") + ". It updates when the file does."
         clean, notes = B.sanitize(_json(args.get("blocks"), []))
         if not clean:
             return "Nothing to show: " + ("; ".join(notes) or "the block list was empty") + "."

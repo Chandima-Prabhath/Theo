@@ -16,6 +16,7 @@ Two kinds of state live here:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
@@ -37,11 +38,11 @@ SHOWABLE_TOOLS = {
     "get_voice_channel_info": "Channel", "list_voices": "Voices", "list_channels": "Channels",
     "who_am_i": "Who you are",
 }
-KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links", "board")
+KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links", "board", "file")
 SIZES = ("s", "m", "l", "xl", "full")
 FRAMES = ("glass", "neon", "terminal", "paper", "holo", "minimal")
 SLOTS = ("auto", "left", "right", "top", "bottom", "center")
-LIMITS = {"board": 0, "text": 6000, "list": 4000, "code": 8000, "metric": 160, "chart": 2000, "html": 40000, "links": 4000}
+LIMITS = {"board": 0, "text": 6000, "list": 4000, "code": 8000, "metric": 160, "chart": 2000, "html": 40000, "links": 4000, "file": 40000}
 MAX_WINDOWS = 16
 MAX_BODY = 600  # legacy panel() body cap
 
@@ -204,6 +205,9 @@ class HudBus:
         self.guilds: dict[int, GuildHud] = {}
         self.desk = Desk(desk_path)
         self.clips = ClipStore()
+        self.workspace = None       # set by the bot: Theo's computer (files shown on the desk are read from it)
+        self.pacer = None           # set by the bot: the LLM pacer (telemetry for admins)
+        self._pacer_sig = None
         self.mind: dict[str, Any] = {"activity": "", "vitals": {}, "mood": "", "goals": [], "interests": [], "paused": False}
         self.feed: deque[dict] = deque(maxlen=40)  # what Theo has been up to (journal-like events)
         self._subs: set[tuple[asyncio.Queue, int | None, bool]] = set()
@@ -235,6 +239,8 @@ class HudBus:
                   "scenes": sorted(self.desk.scenes)}
         if admin:
             common["debug"] = list(self.debug_log)[-150:]
+            if self.pacer is not None:
+                common["pacer"] = self.pacer.snapshot()
         if guild_id is None:
             return {"guild": None, "guilds": [], "hud": GuildHud().snapshot(), **common}
         return {"guild": guild_id, "guilds": [g for g, h in self.guilds.items() if h.active],
@@ -304,6 +310,61 @@ class HudBus:
         win = self.desk.put(kind, title, body, data=data, key=key, by=by, pinned=pinned, size=size, slot=slot, frame=frame)
         self._emit(0, "window", win)
         return win
+
+    # ---- windows bound to files on her computer: the file is the truth, the window is a view of it
+
+    def _file_body(self, path: str) -> tuple[str, dict]:
+        """(body, data) for a file window; a file that is gone or unreadable shows a note, not an error."""
+        ws = self.workspace
+        data: dict[str, Any] = {"path": path}
+        if ws is None:
+            return "Her computer is not switched on.", {**data, "missing": True}
+        try:
+            text = ws.read(path, limit=LIMITS["file"])
+        except Exception:  # noqa: BLE001 - WorkspaceError, or a folder, or a race with a delete
+            return f"{path} is not there (it may have been moved or deleted).", {**data, "missing": True}
+        data["sha"] = hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:12]
+        return text, data
+
+    def file_window(self, path: str, title: str = "", *, key: str = "", by: str = "theo", pinned: bool = False,
+                    size: str = "", slot: str = "", frame: str = "") -> dict:
+        path = path.strip().lstrip("/")
+        body, data = self._file_body(path)
+        win = self.desk.put("file", title or path.rsplit("/", 1)[-1], body, data=data, key=key or f"file:{path}", by=by,
+                            pinned=pinned, size=size, slot=slot, frame=frame)
+        self._emit(0, "window", win)
+        return win
+
+    def files_changed(self, event: str = "write", path: str = "*", extra: str = "") -> None:
+        """A file changed on her computer: refresh every window bound to it (and follow a rename)."""
+        touched = False
+        for w in list(self.desk.windows.values()):
+            if w.get("kind") != "file":
+                continue
+            bound = (w.get("data") or {}).get("path", "")
+            if event == "move" and bound == path:
+                w["data"]["path"] = bound = extra
+                w["key"] = f"file:{extra}"
+            elif path not in ("*", bound) and not (event == "move" and extra == bound):
+                continue
+            body, data = self._file_body(bound)
+            if data.get("sha") != (w.get("data") or {}).get("sha") or data.get("missing") != (w.get("data") or {}).get("missing") or event == "move":
+                w["body"], w["data"], w["ts"] = body, data, time.time()
+                touched = True
+                self._emit(0, "window", w)
+        if touched:
+            self.desk.save()
+        self._emit(0, "fs", {"event": event, "path": path, "to": extra})
+
+    def pacer_stats(self) -> None:
+        """Telemetry for the admin badges; sent only when something changed, so an idle bot stays quiet."""
+        if self.pacer is None:
+            return
+        snap = self.pacer.snapshot()
+        sig = (snap["rpm_used"] // 5, snap["tpm_used"] // 250, snap["backoff"], snap["pending"], round(snap["latency_avg"]), snap["timeouts"])
+        if sig != self._pacer_sig:
+            self._pacer_sig = sig
+            self._emit(0, "pacer", snap, admin_only=True)
 
     def close_window(self, wid: int) -> bool:
         ok = self.desk.close(wid)

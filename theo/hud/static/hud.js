@@ -37,6 +37,7 @@
     document.querySelectorAll("#dial [data-view]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.view === name)));
     $("dial-label").textContent = name.toUpperCase();
     if (name === "desk") relayoutSoon();
+    if (name === "files") { fsTree(); fsActions(); }
   }
   const TICON = { info: "i", good: "✓", warn: "!", bad: "✕", neutral: "●", theo: "T" };
   function toast(d) {
@@ -183,7 +184,7 @@
 
   // ------------------------------------------------------------------ desk
   const deskEl = $("desk"), wins = new Map();
-  const ICONS = { text: "¶", list: "☰", code: "‹›", metric: "#", chart: "▥", html: "◈", page: "◎", frame: "▣", links: "⌕", board: "▦" };
+  const ICONS = { text: "¶", list: "☰", code: "‹›", metric: "#", chart: "▥", html: "◈", page: "◎", frame: "▣", links: "⌕", board: "▦", file: "❏" };
   const SIZES = { text: [360, 260], list: [340, 280], code: [500, 300], metric: [240, 170], chart: [400, 300], html: [540, 440], page: [580, 520], frame: [680, 500], links: [460, 360], board: [520, 400] };
   const HINT = { s: [300, 220], m: [400, 300], l: [560, 520], xl: [760, 600] };
   let layout = {}; try { layout = JSON.parse(localStorage.getItem("theo-hud-layout") || "{}"); } catch (_) {}
@@ -249,6 +250,18 @@
     root.addEventListener("pointerdown", () => front(rec)); drag(rec, head); resize(rec, grip);
     return rec;
   }
+  // A window that is a live view of a file on her computer: html runs sandboxed, everything else is shown as text.
+  function fileBody(b, w) {
+    const d = w.data || {}, path = d.path || "", ext = (path.split(".").pop() || "").toLowerCase();
+    b.classList.add("filewin"); b.append(el("div", "fpathbar", path + (d.missing ? "  (missing)" : "")));
+    if (d.missing) { b.append(el("div", "muted pad", w.body || "")); return; }
+    if (ext === "html" || ext === "htm") {
+      const f = el("iframe", "b-fileframe"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = B.frameCsp + (w.body || ""); b.append(f); return;
+    }
+    let text = w.body || "";
+    if (ext === "json") { try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (e) { /* show as is */ } }
+    b.append(el("pre", "code", text));
+  }
   function fill(rec) {
     const w = rec.w, b = rec.body; b.replaceChildren(); b.className = "body";
     rec.ico.textContent = ICONS[w.kind] || "¶"; rec.ttl.textContent = w.title; rec.el.setAttribute("aria-label", w.title);
@@ -257,6 +270,7 @@
     const lines = (w.body || "").split("\n");
     switch (w.kind) {
       case "board": b.append(B.render((w.data || {}).blocks, ctx)); break;
+      case "file": fileBody(b, w); break;
       case "list": { const ul = el("ul", "items"); lines.filter(l => l.trim()).forEach(l => ul.append(el("li", "", l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "")))); b.append(ul); break; }
       case "code": b.append(el("pre", "code", w.body || "")); break;
       case "metric": { const m = el("div", "metric", lines[0] || ""); if (lines[1]) m.append(el("small", "", lines.slice(1).join(" "))); b.append(m); break; }
@@ -408,9 +422,102 @@
   }
 
   // ------------------------------------------------------------------ events
+  // ------------------------------------------------------------------ pacer badges (owner)
+  const kfmt = (n) => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "k" : String(n);
+  function pacerBadge(p) {
+    const box = $("pacer"); if (!p || !S.me || !S.me.admin) { box.hidden = true; return; }
+    box.hidden = false;
+    const rpmLeft = 1 - p.rpm_used / p.rpm_limit, tpmLeft = 1 - p.tpm_used / p.tpm_limit;
+    const red = p.latency_avg > 4 || tpmLeft <= 0 || p.backoff && p.timeouts > 0 && p.latency_avg > 4, amber = !red && (p.latency_avg > 3 || rpmLeft < .2 || tpmLeft < .2 || p.backoff);
+    box.className = "pacer" + (red ? " bad" : amber ? " warn" : "");
+    const est = p.pending ? " (est)" : "";
+    $("pc-rpm").textContent = "⚡ " + p.rpm_used + "/" + p.rpm_limit + " rpm";
+    $("pc-tpm").textContent = "📊 " + kfmt(p.tpm_used) + "/" + kfmt(p.tpm_limit) + " tpm" + est;
+    $("pc-lat").textContent = "⏱ " + (p.latency_avg ? p.latency_avg.toFixed(1) + "s avg" : "idle");
+    box.title = "LLM pacing: " + (p.backoff ? "easing off (soft throttle)" : "normal") + " · timeouts " + p.timeouts + " · refusals " + p.refusals + (p.boosted ? " · project boost on" : "");
+  }
+
+  // ------------------------------------------------------------------ files (her computer)
+  const FS = { path: "", dir: false, editing: false, history: [] };
+  const canWrite = () => S.me && S.me.level >= 2;
+  function fsApi(url, opt) { return fetch(url, Object.assign({ credentials: "same-origin" }, opt || {})).then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.status); return j; })); }
+  function fsAgo(ts) { const s = Date.now() / 1000 - ts; return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + "m ago" : s < 172800 ? Math.round(s / 3600) + "h ago" : Math.round(s / 86400) + "d ago"; }
+  function fsTree() {
+    fsApi("/api/fs/tree").then(j => {
+      const box = $("fs-tree"); box.replaceChildren();
+      const walk = (rows, into) => rows.forEach(r => {
+        if (r.type === "dir") {
+          const d = el("details", "tdir"); d.open = r.path.split("/").length < 2 || FS.path.startsWith(r.path + "/");
+          const sm = el("summary", FS.path === r.path ? "sel" : "", r.name + "/"); sm.onclick = () => { FS.path = r.path; FS.dir = true; fsShowDir(r); };
+          d.append(sm); const inner = el("div", "tin"); walk(r.children || [], inner); d.append(inner); into.append(d);
+        } else {
+          const f = el("button", "tfile" + (FS.path === r.path ? " sel" : ""), r.name); f.append(el("small", "", r.size > 1023 ? Math.round(r.size / 1024) + " KB" : r.size + " B"));
+          f.onclick = () => fsOpen(r.path); into.append(f);
+        }
+      });
+      walk(j.tree || [], box);
+      const st = j.status || {}; $("fs-usage").textContent = (st.files || 0) + " files · " + Math.round((st.bytes || 0) / 1024) + " KB" + (st.unsaved ? " · " + st.unsaved + " unsaved" : "");
+    }).catch(err => { $("fs-tree").replaceChildren(el("div", "muted pad", String(err.message || err))); });
+  }
+  function fsActions() {
+    const isFile = !!FS.path && !FS.dir, mem = canWrite(), admin = S.me && S.me.admin, inProjects = /^projects(\/|$)/.test(FS.path);
+    $("fs-open").hidden = !isFile; $("fs-edit").hidden = !isFile || !mem || /^public\//.test(FS.path); $("fs-save").hidden = !FS.editing;
+    $("fs-promote").hidden = !(admin && FS.path && inProjects);
+    $("fs-edit").textContent = FS.editing ? "Cancel" : "Edit";
+  }
+  function fsShowDir(r) {
+    FS.editing = false; $("fs-path").textContent = FS.path + "/"; $("fs-view").hidden = false; $("fs-area").hidden = true;
+    $("fs-view").textContent = (r.children || []).map(c => (c.type === "dir" ? "[dir] " : "") + c.name).join("\n") || "(empty)";
+    $("fs-hist").replaceChildren(); $("fs-diff").textContent = ""; $("fs-promote-box").hidden = true; fsActions();
+  }
+  function fsOpen(path, rev) {
+    FS.path = path; FS.dir = false; FS.editing = false; $("fs-promote-box").hidden = true;
+    fsApi("/api/fs/file?path=" + encodeURIComponent(path) + (rev ? "&rev=" + rev : "")).then(j => {
+      $("fs-path").textContent = j.path + (rev ? "  @ " + rev : ""); const v = $("fs-view"); v.hidden = false; v.textContent = j.content; $("fs-area").hidden = true;
+      FS.history = j.history || []; fsHist(); $("fs-diff").textContent = ""; fsActions(); fsTree();
+    }).catch(err => { $("fs-view").textContent = String(err.message || err); });
+  }
+  function fsHist() {
+    const box = $("fs-hist"); box.replaceChildren();
+    FS.history.forEach((h, i) => {
+      const row = el("button", "hrow" + (h.limited ? " limited" : ""), ""); row.append(el("b", "", h.subject || h.rev), el("small", "", fsAgo(h.ts) + (h.by ? " · " + h.by : "") + (h.limited ? " · cut short by rate limit" : "")));
+      row.title = h.limited ? "Taken during a rate-limited episode" : h.rev;
+      row.onclick = () => { const older = FS.history[i + 1];
+        if (!older) { fsOpen(FS.path, h.rev); return; }
+        fsApi("/api/fs/diff?a=" + older.rev + "&b=" + h.rev + "&path=" + encodeURIComponent(FS.path)).then(j => fsDiff(j.diff, h.limited)).catch(err => { $("fs-diff").textContent = String(err.message || err); }); };
+      box.append(row);
+    });
+    if (!FS.history.length) box.append(el("div", "muted pad", "no history for this yet"));
+  }
+  function fsDiff(text, limited) {
+    const pre = $("fs-diff"); pre.replaceChildren(); pre.classList.toggle("limited", !!limited);
+    (text || "(no differences)").split("\n").forEach(l => pre.append(el("div", l[0] === "+" && l[1] !== "+" ? "add" : l[0] === "-" && l[1] !== "-" ? "del" : "", l || " ")));
+  }
+  $("fs-edit").onclick = () => {
+    FS.editing = !FS.editing; $("fs-area").hidden = !FS.editing; $("fs-view").hidden = FS.editing; if (FS.editing) $("fs-area").value = $("fs-view").textContent; fsActions();
+  };
+  $("fs-save").onclick = () => {
+    fetch("/api/fs/write", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: FS.path, content: $("fs-area").value }) })
+      .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error); fsOpen(FS.path); toast({ text: "Saved " + FS.path, tone: "good", ms: 2500 }); }))
+      .catch(err => toast({ title: "Not saved", text: String(err.message || err), tone: "warn" }));
+  };
+  $("fs-open").onclick = () => { send({ type: "fs", action: "open", path: FS.path }); view("desk"); };
+  $("fs-promote").onclick = () => send({ type: "admin", action: "promote", path: FS.path, dry_run: true });
+  function promotePlan(p) {
+    const box = $("fs-promote-box"); box.hidden = false; box.replaceChildren(el("h3", "", "Publish " + p.source + " to public/" + p.dest.slice(7)));
+    const ul = el("ul", ""); p.items.forEach(i => ul.append(el("li", i.state, i.to + "  (" + i.state + ", " + i.size + " B)"))); box.append(ul);
+    if (p.diff) { const d = el("pre", "code fdiff"); p.diff.split("\n").forEach(l => d.append(el("div", l[0] === "+" && l[1] !== "+" ? "add" : l[0] === "-" && l[1] !== "-" ? "del" : "", l || " "))); box.append(d); }
+    const go = el("button", "mini go", p.items.every(i => i.state === "same") ? "Nothing new to publish" : "Publish"), no = el("button", "mini", "Cancel");
+    go.disabled = p.items.every(i => i.state === "same");
+    go.onclick = () => { send({ type: "admin", action: "promote", path: FS.path }); box.hidden = true; }; no.onclick = () => { box.hidden = true; };
+    box.append(el("div", "row", ""), go, no);
+  }
+  function fsEvent(d) { if (S.view === "files") { fsTree(); if (FS.path && !FS.dir && d.path === FS.path && !FS.editing) fsOpen(FS.path); } }
+
   function load(snap) {
     setMe(snap.me); setUi(snap.ui); S.scenes = snap.scenes || []; loadGuild(snap.hud); loadDesk(snap.desk); mind(snap.mind);
     if (snap.debug) { dbg.rows = snap.debug; dbgStats(); dbgRender(); }
+    pacerBadge(snap.pacer);
   }
   function onEvent(e) {
     const d = e.data;
@@ -434,6 +541,9 @@
       case "view": if (d.tab !== "debug" || (S.me && S.me.admin)) view(d.tab); break;
       case "scenes": S.scenes = d.scenes || []; break;
       case "debug": dbgAdd(d); break;
+      case "pacer": pacerBadge(d); break;
+      case "fs": fsEvent(d); break;
+      case "promote_plan": promotePlan(d); break;
     }
   }
   function connect() {
@@ -530,7 +640,7 @@
   document.addEventListener("pointerdown", (e) => { if (dial.dataset.open === "true" && !dial.contains(e.target)) dialOpen(false); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && dial.dataset.open === "true") return dialOpen(false);
-    if (e.altKey && /^[1-4]$/.test(e.key)) { const b = [...dial.querySelectorAll("[data-view]")].filter(x => !x.hidden)[Number(e.key) - 1]; if (b) { e.preventDefault(); view(b.dataset.view); } }
+    if (e.altKey && /^[1-9]$/.test(e.key)) { const b = [...dial.querySelectorAll("[data-view]")].filter(x => !x.hidden)[Number(e.key) - 1]; if (b) { e.preventDefault(); view(b.dataset.view); } }
   });
   dialLayout();
   const tele = $("telemetry"); const tick = () => { const d = new Date(); tele.textContent = "SYS " + d.toLocaleTimeString([], { hour12: false }) + " · " + (S.me ? S.me.label : "guest"); };

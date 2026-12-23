@@ -18,6 +18,7 @@
     <div class="brand"><h1>THEO</h1><span class="pill" id="stateword">idle</span></div>
     <div id="activity" aria-live="polite"></div>
     <span class="muted" id="wincount"></span>
+    <span class="pacer" id="pacer" hidden title="LLM rate pacing (owner only)"><span id="pc-rpm"></span><span id="pc-tpm"></span><span id="pc-lat"></span></span>
     <button class="kbd snd" id="btn-sound" title="Hear Theo through this browser" aria-pressed="true"><span class="snd-ico"><i></i><i></i><i></i></span><span id="snd-word">Voice</span></button>
     <button class="kbd" id="btn-palette" title="Command palette (Ctrl/⌘ K)"><span>Commands</span><kbd>Ctrl K</kbd></button>
     <div class="who" id="who" title="You are logged in as this Discord user"><span class="avatar" id="who-ico">?</span><span id="who-name">…</span><small id="who-level"></small>
@@ -58,6 +59,20 @@
       </div>
     </section>
 
+    <section class="view" id="view-files">
+      <div class="files">
+        <aside class="card ftree"><h2>Her computer <small id="fs-usage"></small></h2><div id="fs-tree" class="tree"></div></aside>
+        <div class="card fmain">
+          <div class="fbar"><span id="fs-path" class="fpath">Pick a file</span>
+            <span class="fs-actions"><button class="mini" id="fs-open" hidden>Show on desk</button><button class="mini" id="fs-edit" hidden>Edit</button>
+              <button class="mini go" id="fs-save" hidden>Save</button><button class="mini" id="fs-promote" hidden>Promote…</button></span></div>
+          <pre id="fs-view" class="code fview"></pre><textarea id="fs-area" class="fview" spellcheck="false" hidden></textarea>
+          <div id="fs-promote-box" class="promote" hidden></div>
+        </div>
+        <aside class="card fhist"><h2>History</h2><div id="fs-hist" class="hist"></div><pre id="fs-diff" class="code fdiff"></pre></aside>
+      </div>
+    </section>
+
     <section class="view" id="view-debug">
       <div class="dbg">
         <div class="dbg-top">
@@ -84,6 +99,7 @@
     <button class="d-item" data-ring="1" data-view="desk" aria-selected="true"><i>◫</i><span class="lbl">Desk</span></button>
     <button class="d-item" data-ring="1" data-view="call" aria-selected="false"><i>◉</i><span class="lbl">Call</span></button>
     <button class="d-item" data-ring="1" data-view="mind" aria-selected="false"><i>✦</i><span class="lbl">Mind</span></button>
+    <button class="d-item" data-ring="1" data-view="files" id="rail-files" aria-selected="false"><i>▤</i><span class="lbl">Files</span></button>
     <button class="d-item" data-ring="1" data-view="debug" id="rail-debug" aria-selected="false" hidden><i>⌘</i><span class="lbl">Debug</span></button>
     <button class="d-item tool" data-ring="2" id="rail-scenes"><i>▤</i><span class="lbl">Scenes</span></button>
     <button class="d-item tool" data-ring="2" id="btn-tile"><i>▦</i><span class="lbl">Tile</span></button>

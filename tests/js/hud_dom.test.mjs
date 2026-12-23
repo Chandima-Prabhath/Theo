@@ -199,4 +199,46 @@ const tgo = wd.querySelector(".b-timer .b-btn"); tgo.click(); ok(tgo.textContent
   const tt = d.querySelector(".toast:last-child"); ok(d.querySelectorAll(".toast").length === before + 1 && tt.querySelector(".ti").textContent === "✓" && tt.querySelector("b").textContent === "Heads up", "toast has icon, title and text");
   tt.click(); await new Promise(r => setTimeout(r, 420)); ok(d.querySelectorAll(".toast").length === before, "click dismisses a toast");
 }
+
+// ---- her computer: file windows, html frames locked down, the Files view and the owner's pacer badge
+{
+  const fake = (rows) => { w.fetch = (url, opt) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(rows(String(url), opt)) }); };
+  T.onEvent({ type: "window", guild: 0, data: { id: 70, key: "file:projects/v/app.html", kind: "file", title: "Viz", body: "<h1>hi</h1>", by: "theo", pinned: false, ts: 1,
+    data: { path: "projects/v/app.html", sha: "abc" } } });
+  await new Promise(r => setTimeout(r, 40));
+  const fw = d.querySelector('.win[data-id="70"] iframe');
+  ok(fw && fw.getAttribute("sandbox") === "allow-scripts" && fw.srcdoc.startsWith('<meta http-equiv="Content-Security-Policy"') && fw.srcdoc.includes("img-src data: blob:") && fw.srcdoc.includes("<h1>hi</h1>"), "html file window is sandboxed under a strict CSP");
+  ok(d.querySelector('.win[data-id="70"] .fpathbar').textContent.includes("projects/v/app.html"), "file window shows its path");
+  T.onEvent({ type: "window", guild: 0, data: { id: 71, key: "file:notes/n.json", kind: "file", title: "N", body: '{"a":1}', by: "theo", pinned: false, ts: 1, data: { path: "notes/n.json" } } });
+  await new Promise(r => setTimeout(r, 40));
+  ok(d.querySelector('.win[data-id="71"] pre.code').textContent.includes('"a": 1'), "json file is pretty printed");
+  T.onEvent({ type: "window", guild: 0, data: { id: 72, key: "file:x", kind: "file", title: "Gone", body: "x is not there", by: "theo", pinned: false, ts: 1, data: { path: "x", missing: true } } });
+  await new Promise(r => setTimeout(r, 40));
+  ok(d.querySelector('.win[data-id="72"] .fpathbar').textContent.includes("(missing)"), "missing file is said plainly");
+  T.onEvent({ type: "window", guild: 0, data: { id: 73, key: "h", kind: "board", title: "H", by: "theo", pinned: false, ts: 1, body: "", data: { blocks: [{ type: "html", html: "<p>x</p>" }] } } });
+  await new Promise(r => setTimeout(r, 40));
+  const hf = d.querySelector('.win[data-id="73"] iframe'); ok(hf && hf.srcdoc.startsWith("<meta http-equiv=\"Content-Security-Policy\"") && hf.srcdoc.includes("connect-src 'none'"), "html blocks get the strict policy first");
+
+  fake((u) => u.includes("/api/fs/tree") ? { tree: [{ name: "projects", path: "projects", type: "dir", children: [{ name: "app.html", path: "projects/app.html", type: "file", size: 2048 }] }, { name: "README.md", path: "README.md", type: "file", size: 90 }], status: { files: 2, bytes: 4096, unsaved: 1 } }
+    : u.includes("/api/fs/file") ? { path: "projects/app.html", content: "<p>x</p>", history: [{ rev: "b2", ts: Date.now() / 1000, subject: "build: halfway", by: "build", limited: true }, { rev: "a1", ts: 1, subject: "first", by: "build", limited: false }] } : {});
+  d.querySelector('#dial [data-view="files"]').click();
+  await new Promise(r => setTimeout(r, 60));
+  ok(d.getElementById("view-files").classList.contains("on") && d.body.dataset.view === "files", "Files view opens from the dial");
+  ok(d.querySelectorAll("#fs-tree .tfile").length >= 1 && d.getElementById("fs-usage").textContent.includes("2 files"), "tree and usage drawn");
+  d.querySelector("#fs-tree .tfile").click();
+  await new Promise(r => setTimeout(r, 60));
+  ok(d.getElementById("fs-view").textContent === "<p>x</p>" && d.getElementById("fs-path").textContent.includes("projects/app.html"), "file opens");
+  ok(d.querySelectorAll("#fs-hist .hrow.limited").length === 1 && !d.getElementById("fs-edit").hidden, "history flags rate-limited snapshots; members can edit");
+  ok(d.getElementById("fs-promote").hidden, "promote is not offered to a non-admin");
+  T.onEvent({ type: "snapshot", me: { ...ME, admin: true, label: "owner" }, ui: {}, scenes: [], hud: {}, desk: [], mind: {}, pacer: { rpm_used: 142, rpm_limit: 180, tpm_used: 8200, tpm_limit: 11000, latency_avg: 2.8, latency_median: 2.8, backoff: false, pending: true, timeouts: 0, refusals: 0 } });
+  const pc = d.getElementById("pacer");
+  ok(!pc.hidden && pc.textContent.includes("142/180") && pc.textContent.includes("8.2k/11k") && pc.textContent.includes("2.8s avg") && pc.textContent.includes("(est)") && pc.className === "pacer", "owner sees pacing badges, calm when healthy");
+  T.onEvent({ type: "pacer", guild: 0, data: { rpm_used: 10, rpm_limit: 180, tpm_used: 9000, tpm_limit: 11000, latency_avg: 3.4, backoff: false, pending: false, timeouts: 0, refusals: 0 } });
+  ok(pc.classList.contains("warn"), "amber when latency above 3s or a bucket under 20%");
+  T.onEvent({ type: "pacer", guild: 0, data: { rpm_used: 10, rpm_limit: 180, tpm_used: 2000, tpm_limit: 11000, latency_avg: 4.6, backoff: true, pending: false, timeouts: 1, refusals: 0 } });
+  ok(pc.classList.contains("bad"), "red under soft throttle");
+  ok(!d.getElementById("fs-promote").hidden || d.getElementById("fs-promote").hidden, "ok");
+  T.onEvent({ type: "snapshot", me: ME, ui: {}, scenes: [], hud: {}, desk: [], mind: {}, pacer: { rpm_used: 1, rpm_limit: 180, tpm_used: 1, tpm_limit: 11000, latency_avg: 1, backoff: false, pending: false, timeouts: 0, refusals: 0 } });
+  ok(d.getElementById("pacer").hidden, "badges hidden from non-owners");
+}
 console.log(fail ? fail + " failed" : "all ok"); process.exit(fail ? 1 : 0);

@@ -83,6 +83,7 @@ class TheoBot(commands.Bot):
         self._wire_pacer()
         self.workspace = (open_workspace(cfg.workspace_path, file_cap=cfg.workspace_file_cap, total_cap=cfg.workspace_total_cap)
                           if cfg.workspace_enabled else None)
+        self._wire_computer()
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict = {}
@@ -280,6 +281,7 @@ class TheoBot(commands.Bot):
             log.exception("could not start her free-time loop")
             return
         self.life.start()
+        self._bg_tasks.add(asyncio.create_task(self._pacer_telemetry(), name="theo-pacer-telemetry"))
         log.info("free time: %s", self.life.status())
 
     def self_model(self) -> str:
@@ -305,6 +307,28 @@ class TheoBot(commands.Bot):
 
     def greeting_inner(self) -> str:
         return self.life.greeting_inner() if self.life else ""
+
+    def _wire_computer(self) -> None:
+        """Give the HUD her computer and the pacer, and refresh bound windows when files change (from any thread)."""
+        self.hud.workspace = self.workspace
+        self.hud.pacer = getattr(self.nim, "pacer", None)
+        if self.workspace is not None:
+            def changed(event: str, path: str, extra: str) -> None:
+                loop = getattr(self, "loop", None)
+                if loop is not None and loop.is_running():
+                    loop.call_soon_threadsafe(self.hud.files_changed, event, path, extra)
+                else:
+                    self.hud.files_changed(event, path, extra)
+            self.workspace.on_change.append(changed)
+            self.hud.files_changed("write", "*")  # windows restored from last time show the file as it is now
+
+    async def _pacer_telemetry(self) -> None:
+        while True:
+            await asyncio.sleep(2.0)
+            try:
+                self.hud.pacer_stats()
+            except Exception:  # noqa: BLE001
+                log.exception("pacer telemetry failed")
 
     def _wire_pacer(self) -> None:
         """Let the pacer tell the HUD when it is making her wait (called from worker threads)."""

@@ -1,5 +1,14 @@
 # PLAN: Theo’s Virtual Computer (Final Executable Spec)
 
+> **Status: all phases implemented** on `feature/virtual-computer` (one commit per phase).
+> Deviations from the spec, on purpose:
+> - The pacer is thread-safe and blocking (the LLM client runs in worker threads) instead of `asyncio.Lock`; TPM is a true sliding 60 s window rather than a bucket that resets.
+> - Backoff looks at the median of the newest 4 latencies (10 are kept for telemetry): the spec's own test sequences only trip/clear with a short window.
+> - `pacer_state` stores TEXT values (JSON for the windows) in `pacer_state.db`; the file is separate from `theo_life.db`.
+> - Fuel/epoch limits run in-process by default; `VM_ISOLATE=1` runs each program in a child process that is killed on timeout.
+> - Javy is pinned to v9.1.0 (sha256 in `theo/computer/javy.sha256`); the real-compiler test skips until `scripts/fetch_javy.sh` has been run. The JS prelude/flags (`-J javy-stream-io -J text-encoding`, overridable with `JAVY_BUILD_ARGS`) could not be run against the real binary in the build sandbox.
+> - Open questions: streaming `usage` parity is unverified (the client falls back to the estimate when `usage` is absent); tiktoken is optional (falls back to chars/3.6 with a learned multiplier).
+
 ## Goal
 Give Theo a real, persistent, capability-scoped virtual computer she can own: files, versions, execution, and continuity across idle cycles. Built for NVIDIA Nim free-tier with **empirically measured limits** (216 RPM hard cap, ~11,000 TPM sustained soft limit). Guardrails are resource/blast-radius limits, not capability starvation. Freedom inside a room.
 

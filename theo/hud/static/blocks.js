@@ -166,6 +166,9 @@
     return d;
   }
 
+  // A srcdoc frame inherits the page's policy (which allows https images), so its own page could still smuggle data out
+  // through an image URL. This policy is stricter and comes first: nothing leaves the frame, only data: and blob: images.
+  const FRAME_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; connect-src \'none\'; frame-src \'none\'; base-uri \'none\'">';
   const renderers = {
     timer, weather, worldclock: (b) => { const d = el("div", "b-world"); b.zones.forEach(z => { const c = el("div"), n = el("div", "n", "--:--"); n.dataset.clock = z.tz || ""; c.append(n, el("div", "l", z.label || z.tz)); d.append(c); }); return d; },
     terminal, ticker, equalizer, radar, heatmap, rating, avatars, sticky, nowplaying, orbit, gallery, poll,
@@ -208,7 +211,7 @@
     tabs: (b, ctx) => { const d = el("div", "b-tabs"), bar = el("div", "tabbar"), body = el("div", "blocks"); const show = (i) => { [...bar.children].forEach((x, k) => x.setAttribute("aria-selected", String(k === i))); body.replaceChildren(...b.tabs[i].blocks.map(c => renderOne(c, ctx))); };
       b.tabs.forEach((t, i) => { const x = el("button", "", t.title); x.type = "button"; x.onclick = () => show(i); bar.append(x); }); d.append(bar, body); if (b.tabs.length) show(0); return d; },
     divider: () => el("hr", "b-div"), spacer: () => el("div", "b-spacer"),
-    html: (b) => { const w = el("div", "b-frame"), f = el("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = b.html; w.append(f); return w; },
+    html: (b) => { const w = el("div", "b-frame"), f = el("iframe"); f.setAttribute("sandbox", "allow-scripts"); f.srcdoc = FRAME_CSP + (b.html || ""); w.append(f); return w; },
     embed: (b) => { const w = el("div", "b-frame"), f = el("iframe"); f.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups"); f.referrerPolicy = "no-referrer"; f.src = b.url; w.append(f); return w; },
   };
 
@@ -238,5 +241,5 @@
     });
   }, 1000);
 
-  window.TheoBlocks = { render, inline, el, safeUrl };
+  window.TheoBlocks = { render, inline, el, safeUrl, frameCsp: FRAME_CSP };
 })();

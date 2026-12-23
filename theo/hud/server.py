@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 from aiohttp import WSMsgType, web
 
 from theo.hud.auth import HudAuth, Principal, Session
+from theo.computer.workspace import WorkspaceError
 from theo.hud.bus import HudBus
 
 log = logging.getLogger("theo.hud")
@@ -62,7 +63,7 @@ HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Re
 MAX_CLIENT_MSG = 4096
 SAY_EVERY_S = 0.6
 MEMBER_LEVEL = 2  # theo.access.Level.MEMBER
-ADMIN_ACTIONS = ("life_pause", "life_resume", "life_now", "clear_desk", "reset_chat", "reload_tts", "revoke_all")
+ADMIN_ACTIONS = ("life_pause", "life_resume", "life_now", "clear_desk", "reset_chat", "reload_tts", "revoke_all", "promote")
 
 _TASKS: set = set()
 
@@ -110,6 +111,48 @@ def session_of(request: web.Request, auth: HudAuth, *, touch: bool = True) -> Se
     return s
 
 
+def _fs_error(bus: HudBus, text: str) -> None:
+    bus.toast(text[:200], "warn", "Files", 5000)
+
+
+async def _fs_command(bus: HudBus, cmd: dict, who: Principal | None) -> None:
+    """Small file actions from the page: write, delete, move, open a file as a window. Results arrive as events."""
+    ws, action, path = bus.workspace, cmd.get("action"), cmd.get("path")
+    if not isinstance(path, str):
+        return
+    by = who.name if who else "someone"
+    try:
+        if action == "write" and isinstance(cmd.get("content"), str):
+            await asyncio.to_thread(ws.write, path, cmd["content"])
+            await asyncio.to_thread(ws.snapshot, f"edited {path.strip('/')[:50]}", {"by": by, "via": "hud"})
+        elif action == "delete":
+            await asyncio.to_thread(ws.delete, path, bool(cmd.get("recursive")))
+            await asyncio.to_thread(ws.snapshot, f"deleted {path.strip('/')[:50]}", {"by": by, "via": "hud"})
+        elif action == "move" and isinstance(cmd.get("to"), str):
+            await asyncio.to_thread(ws.move, path, cmd["to"])
+            await asyncio.to_thread(ws.snapshot, f"moved {path.strip('/')[:40]}", {"by": by, "via": "hud"})
+        elif action == "open":
+            bus.file_window(path, by="you")
+    except WorkspaceError as exc:
+        _fs_error(bus, str(exc))
+
+
+async def _promote(bus: HudBus, cmd: dict, who: Principal) -> None:
+    """Owner-only: copy something from projects/ to public/. With dry_run it only reports what would change."""
+    ws, path = bus.workspace, cmd.get("path")
+    if ws is None or not isinstance(path, str):
+        return
+    try:
+        if cmd.get("dry_run"):
+            plan = await asyncio.to_thread(ws.promote_plan, path)
+            bus._emit(0, "promote_plan", plan, admin_only=True)
+        else:
+            done = await asyncio.to_thread(ws.promote, path, who.name)
+            bus.toast(f"Published {done['source']} as /pub/{done['dest'][7:]}", "good", "Promoted", 6000)
+    except WorkspaceError as exc:
+        _fs_error(bus, str(exc))
+
+
 async def handle_command(bus: HudBus, cmd: dict, who: Principal | None = None) -> None:
     """Act on one small command from the page, as ``who`` (see the module docstring)."""
     kind = cmd.get("type")
@@ -128,6 +171,10 @@ async def handle_command(bus: HudBus, cmd: dict, who: Principal | None = None) -
     elif kind == "scene" and cmd.get("action") in ("save", "load") and isinstance(cmd.get("name"), str) and cmd["name"].strip():
         name = cmd["name"].strip()[:30]
         bus.scene_save(name) if cmd["action"] == "save" else bus.scene_load(name)
+    elif kind == "fs" and level >= MEMBER_LEVEL and bus.workspace is not None:
+        await _fs_command(bus, cmd, who)
+    elif kind == "admin" and who and who.is_admin and cmd.get("action") == "promote":
+        await _promote(bus, cmd, who)
     elif kind == "admin" and who and who.is_admin and cmd.get("action") in ADMIN_ACTIONS and bus.on_admin:
         _spawn(bus.on_admin(cmd["action"], who), "theo-hud-admin")
 
@@ -254,6 +301,105 @@ def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
             bus.unsubscribe(queue)
         return sock
 
+    # ---- Theo's computer: read/write for MEMBER and up, scoped like everything else
+
+    def fs_session(request: web.Request, *, write: bool = False):
+        s = session_of(request, auth)
+        if s is None:
+            return None, web.json_response({"error": "unauthorized"}, status=401)
+        if s.principal.level < MEMBER_LEVEL:
+            return None, web.json_response({"error": "members only"}, status=403)
+        if bus.workspace is None:
+            return None, web.json_response({"error": "her computer is not switched on"}, status=503)
+        if write and not origin_ok(request):
+            return None, web.json_response({"error": "bad origin"}, status=403)
+        return s, None
+
+    def limited(meta: dict) -> bool:
+        """Was this snapshot taken in an episode the rate limit cut short or slowed?"""
+        return bool(meta.get("paused") or (meta.get("pacing") or {}).get("backoff") or (meta.get("pacing") or {}).get("timeouts"))
+
+    def log_rows(rows: list[dict]) -> list[dict]:
+        return [{"rev": r["rev"], "ts": r["ts"], "subject": r["subject"], "by": (r["meta"] or {}).get("by") or (r["meta"] or {}).get("urge", ""),
+                 "limited": limited(r["meta"] or {})} for r in rows]
+
+    async def fs_call(fn, *a):
+        try:
+            return await asyncio.to_thread(fn, *a), None
+        except WorkspaceError as exc:
+            return None, web.json_response({"error": str(exc)}, status=400)
+
+    async def fs_tree(request: web.Request) -> web.Response:
+        s, err = fs_session(request)
+        if err:
+            return err
+        rows, err = await fs_call(lambda: bus.workspace.tree(request.query.get("path", ""), 4))
+        return err or web.json_response({"tree": rows, "status": await asyncio.to_thread(bus.workspace.status)})
+
+    async def fs_file(request: web.Request) -> web.Response:
+        s, err = fs_session(request)
+        if err:
+            return err
+        path, rev = request.query.get("path", ""), request.query.get("rev") or None
+        text, err = await fs_call(lambda: bus.workspace.read(path, rev))
+        if err:
+            return err
+        hist, _ = await fs_call(lambda: bus.workspace.log(12, path))
+        return web.json_response({"path": path.strip("/"), "rev": rev, "content": text, "history": log_rows(hist or [])})
+
+    async def fs_log(request: web.Request) -> web.Response:
+        s, err = fs_session(request)
+        if err:
+            return err
+        n = int(request.query["n"]) if request.query.get("n", "").isdigit() else 30
+        rows, err = await fs_call(lambda: bus.workspace.log(n))
+        return err or web.json_response({"log": log_rows(rows or [])})
+
+    async def fs_diff(request: web.Request) -> web.Response:
+        s, err = fs_session(request)
+        if err:
+            return err
+        q = request.query
+        text, err = await fs_call(lambda: bus.workspace.diff(q.get("a", "HEAD~1"), q.get("b", "HEAD"), q.get("path") or None))
+        return err or web.json_response({"diff": text})
+
+    async def fs_write(request: web.Request) -> web.Response:
+        s, err = fs_session(request, write=True)
+        if err:
+            return err
+        try:
+            body = await request.json()
+            path, content = body["path"], body["content"]
+            assert isinstance(path, str) and isinstance(content, str)
+        except Exception:  # noqa: BLE001 - any malformed body is a 400
+            return web.json_response({"error": "send JSON {path, content}"}, status=400)
+        _, err = await fs_call(bus.workspace.write, path, content)
+        if err:
+            return err
+        await asyncio.to_thread(bus.workspace.snapshot, f"edited {path.strip('/')[:50]}", {"by": s.principal.name, "via": "hud"})
+        return web.json_response({"ok": True})
+
+    PUB_TYPES = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                 ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8",
+                 ".md": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+                 ".gif": "image/gif", ".wasm": "application/wasm"}
+    PUB_CSP = ("sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+               "img-src data: blob:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'")
+
+    async def pub(request: web.Request) -> web.Response:
+        """What the owner has published from her projects. Login-gated, and always served sandboxed: it is her code."""
+        if session_of(request, auth, touch=False) is None:
+            return web.Response(status=401, text="log in first")
+        if bus.workspace is None:
+            return web.Response(status=503, text="her computer is not switched on")
+        rel = request.match_info["rel"] or "index.html"
+        try:
+            f = await asyncio.to_thread(bus.workspace.public_file, rel)
+        except WorkspaceError:
+            return web.Response(status=404, text="not published")
+        ctype = PUB_TYPES.get(f.suffix.lower(), "text/plain; charset=utf-8")
+        return web.Response(body=f.read_bytes(), headers={**HEADERS, "Content-Type": ctype, "Content-Security-Policy": PUB_CSP})
+
     async def audio(request: web.Request) -> web.Response:
         if session_of(request, auth, touch=False) is None:
             return web.Response(status=401, text="log in first")
@@ -274,6 +420,12 @@ def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
     app.router.add_get("/api/state", state)
     app.router.add_get("/ws", ws)
     app.router.add_get("/audio/{cid}", audio)
+    app.router.add_get("/api/fs/tree", fs_tree)
+    app.router.add_get("/api/fs/file", fs_file)
+    app.router.add_get("/api/fs/log", fs_log)
+    app.router.add_get("/api/fs/diff", fs_diff)
+    app.router.add_post("/api/fs/write", fs_write)
+    app.router.add_get("/pub/{rel:.*}", pub)
     app.router.add_get("/healthz", healthz)
     return app
 

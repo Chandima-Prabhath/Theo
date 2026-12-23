@@ -33,6 +33,7 @@ This is my own machine. Nobody else is in here unless I let them in.
 
 - `projects/`: things I'm building. If I'm in the middle of something, it lives here and I pick it up next time.
 - `notes/`: thoughts, plans, things I want to remember that aren't tied to a project.
+- `public/`: what the owner has chosen to publish from my projects. I can't write here myself; the owner promotes things.
 - `scratch/`: throwaway space. It isn't saved in history, so don't keep anything precious there.
 
 I can list, read, write and append files, and everything I save is kept in history, so I can look back at what
@@ -55,6 +56,7 @@ class Workspace:
         self.git_bin = git_bin or shutil.which("git")
         self._lock = threading.RLock()
         self._commits = 0
+        self.on_change: list = []   # callbacks (event, path, extra) after files change; the HUD uses it to refresh bound windows
         self.root.mkdir(parents=True, exist_ok=True)
         self._boot()
 
@@ -81,7 +83,7 @@ class Workspace:
             self._git("config", "user.email", "theo@localhost")
             self._git("config", "commit.gpgsign", "false")
             self._git("config", "gc.auto", "256")
-        for d in ("projects", "notes", "scratch"):
+        for d in ("projects", "notes", "scratch", "public"):
             (self.root / d).mkdir(exist_ok=True)
         ignore = self.root / ".gitignore"
         if not ignore.exists():
@@ -137,6 +139,17 @@ class Workspace:
                     pass
         return total, files
 
+    def notify(self, event: str = "write", path: str = "*", extra: str = "") -> None:
+        for cb in list(self.on_change):
+            try:
+                cb(event, path, extra)
+            except Exception:  # noqa: BLE001 - a broken listener must never break a file operation
+                log.exception("workspace listener failed")
+
+    @staticmethod
+    def is_public(rel: str) -> bool:
+        return rel == "public" or rel.startswith("public/")
+
     # ------------------------------------------------------------------ operations
 
     def list(self, path: str = "") -> list[dict]:
@@ -189,15 +202,22 @@ class Workspace:
             Path(tmp).unlink(missing_ok=True)
             raise
 
+    def _guard_public(self, f: Path, *, owner: bool = False) -> None:
+        """public/ is what the owner has published; Theo's own tools never write there (promotion does)."""
+        if not owner and self.is_public(self.rel(f)):
+            raise WorkspaceError("public/ is only changed by the owner promoting something. Work in projects/ instead.")
+
     def write(self, path: str, content: str) -> int:
         with self._lock:
             f = self.resolve(path)
             if f == self.root or f.is_dir():
                 raise WorkspaceError("That's a folder; give a file name.")
             data = content.encode("utf-8")
+            self._guard_public(f)
             self._check_write(f, len(data), f.stat().st_size if f.exists() else 0)
             self._put(f, data)
-            return len(data)
+        self.notify("write", self.rel(f))
+        return len(data)
 
     def append(self, path: str, content: str) -> int:
         with self._lock:
@@ -206,9 +226,11 @@ class Workspace:
                 raise WorkspaceError("That's a folder; give a file name.")
             old = f.read_bytes() if f.exists() else b""
             data = old + content.encode("utf-8")
+            self._guard_public(f)
             self._check_write(f, len(data), len(old))
             self._put(f, data)
-            return len(data)
+        self.notify("write", self.rel(f))
+        return len(data)
 
     def delete(self, path: str, recursive: bool = False) -> None:
         with self._lock:
@@ -218,9 +240,12 @@ class Workspace:
             if f.is_dir():
                 if any(f.iterdir()) and not recursive:
                     raise WorkspaceError("That folder isn't empty. Say recursive to remove it with everything inside.")
+                self._guard_public(f)
                 shutil.rmtree(f)
             else:
+                self._guard_public(f)
                 f.unlink()
+        self.notify("delete", path.strip("/"))
 
     def move(self, src: str, dst: str) -> None:
         with self._lock:
@@ -231,8 +256,63 @@ class Workspace:
                 raise WorkspaceError(f"'{dst}' already exists.")
             if b.is_relative_to(a):
                 raise WorkspaceError("Can't move a folder into itself.")
+            self._guard_public(a)
+            self._guard_public(b)
             b.parent.mkdir(parents=True, exist_ok=True)
             a.rename(b)
+        self.notify("move", self.rel(a) if a.exists() else src.strip("/"), self.rel(b))
+
+    # ------------------------------------------------------------------ promotion (owner only; the caller checks)
+
+    def promote_plan(self, path: str) -> dict:
+        """What promoting ``path`` would do: the destination and a diff against whatever is published there now."""
+        src = self.resolve(path, must_exist=True)
+        rel = self.rel(src)
+        if self.is_public(rel) or not rel:
+            raise WorkspaceError("That is already public (or is the whole computer).")
+        if not (rel == "projects" or rel.startswith("projects/")):
+            raise WorkspaceError("Only things in projects/ can be promoted.")
+        dest_rel = "public/" + (rel[len("projects/"):] if rel.startswith("projects/") else rel)
+        files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file() and not p.is_symlink())
+        if len(files) > 200:
+            raise WorkspaceError("Too many files to promote at once (200).")
+        items, total = [], 0
+        for f in files:
+            sub = "" if src.is_file() else f.relative_to(src).as_posix()
+            target = dest_rel if src.is_file() else f"{dest_rel}/{sub}"
+            new = f.read_bytes()
+            total += len(new)
+            old = (self.root / target).read_bytes() if (self.root / target).is_file() else None
+            items.append({"from": self.rel(f), "to": target, "size": len(new), "state": "new" if old is None else "same" if old == new else "changed"})
+        diff = ""
+        if self.git_bin:
+            import difflib
+            for it in items:
+                if it["state"] == "changed":
+                    a = (self.root / it["to"]).read_text("utf-8", errors="replace").splitlines(True)
+                    b = (self.root / it["from"]).read_text("utf-8", errors="replace").splitlines(True)
+                    diff += "".join(difflib.unified_diff(a, b, "public/" + it["to"][7:], it["from"], n=2))
+        return {"source": rel, "dest": dest_rel, "items": items, "bytes": total, "diff": diff[:20000]}
+
+    def promote(self, path: str, by: str = "owner") -> dict:
+        plan = self.promote_plan(path)
+        with self._lock:
+            for it in plan["items"]:
+                if it["state"] == "same":
+                    continue
+                dst = self.resolve(it["to"])
+                self._check_write(dst, it["size"], dst.stat().st_size if dst.exists() else 0)
+                self._put(dst, (self.root / it["from"]).read_bytes())
+            rev = self.snapshot(f"promote {plan['source']}", {"by": by, "promoted": plan["dest"], "files": len(plan["items"])})
+        self.notify("write", plan["dest"])
+        return {**plan, "rev": rev}
+
+    def public_file(self, rel: str) -> Path:
+        """A file under public/ for serving, or WorkspaceError."""
+        f = self.resolve("public/" + rel.strip("/"), must_exist=True)
+        if not f.is_file():
+            raise WorkspaceError("not a file")
+        return f
 
     # ------------------------------------------------------------------ history
 
