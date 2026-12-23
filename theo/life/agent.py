@@ -9,6 +9,7 @@ someone talks to her. Everything is recorded in the life database for the resear
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import logging
 import random
@@ -37,6 +38,8 @@ URGE_TOOLS = {
     "build": ("show_on_hud", "hud_compose", "hud_template", "hud_patch", "hud_theme", "hud_notify", "hud_list", "close_on_hud",
               "web_search", "open_page") + _COMMON,
     "reflect": ("write_journal", "set_goal", "finish_goal", "add_interest") + _COMMON,
+    # her own computer: read what she made last time, take one real step, save it
+    "continue": ("fs_list", "fs_read", "fs_write", "fs_append", "run_js", "run_wasm", "computer_log", "write_journal") + _COMMON,
     "reach_out": ("say_aloud", "note_for_later"),
     "leave_note": ("note_for_later",),
 }
@@ -64,6 +67,7 @@ URGE_TASKS = {
              "real, finished little thing on the desk, then write what you made.",
     "reflect": "You feel quiet. Think about this: {seed}. You may write a journal entry, set or finish a goal, or add "
                "an interest. No web, no desk.",
+    "continue": "Continue your open project: {seed}",
     "reach_out": "Someone is in the voice call and you feel like saying something. Think of ONE short genuine thing "
                  "(something you found, a question for them, an honest observation) and say it with say_aloud. If "
                  "nothing is worth saying, use note_for_later.",
@@ -98,6 +102,7 @@ class ObservedRegistry:
 
     def __init__(self, inner, hud=None, store: LifeStore | None = None) -> None:
         self.inner, self.hud, self.store, self.used = inner, hud, store, []
+        self.project = ""  # path of the project she is continuing: looking things up for it is not "repeating herself"
 
     def schemas(self):
         return self.inner.schemas()
@@ -105,8 +110,16 @@ class ObservedRegistry:
     def names(self):
         return self.inner.names()
 
+    def _about_project(self, text: str) -> bool:
+        if not self.project:
+            return False
+        words = {w for w in re.findall(r"[a-z0-9]{3,}", self.project.lower()) if w not in ("projects", "src", "app", "main", "index", "readme", "html", "txt")}
+        return any(w in text.lower() for w in words)
+
     def _repeat(self, name: str, arguments: dict) -> str | None:
         if self.store is None:
+            return None
+        if self._about_project(str(arguments.get("query") or arguments.get("url") or "")):
             return None
         if name == "web_search":
             q = str(arguments.get("query") or "")
@@ -149,6 +162,8 @@ class LifeLoop:
         self.board = Board(self.store, on_event=self._board_event)
         self.paused = False
         self.in_episode = False
+        self._boosted_run = 0   # consecutive boosted continue episodes
+        self._project = ""
         self.last_touch = time.monotonic()
         self._last_tick = time.monotonic()
         self._last_spoke = -1e9
@@ -452,13 +467,16 @@ class LifeLoop:
 
     def pick_urge(self, has_audience: bool, may_speak: bool) -> str:
         """What she feels like doing, with variety built in: whatever she did lately is less likely again."""
-        w = self.drives.weights(has_audience, may_speak)
+        w = self.drives.weights(has_audience, may_speak, project=self.project_file() is not None)
         if not has_audience or not may_speak:
             # lonely with nobody to talk to: leave a note for next time instead of speaking
             w["reach_out"] = (0.04 + self.drives.social * 0.7) if self.cfg.life_enabled else 0.0
         recent = self.store.recent_urges(4)
         for i, u in enumerate(recent):  # newest first
-            w[u] = w.get(u, 0.0) * (0.25 if i == 0 else 0.55)
+            if u == "continue":  # a project should be able to run for days: only a light nudge toward variety
+                w[u] = w.get(u, 0.0) * (0.8 if i == 0 else 0.9)
+            else:
+                w[u] = w.get(u, 0.0) * (0.25 if i == 0 else 0.55)
         w["rest"] = w.get("rest", 0.0) * (0.3 if self.drives.energy > 0.5 else 1.0)
         urge = self.rng.choices(list(w), weights=[max(v, 0.001) for v in w.values()])[0]
         return "leave_note" if urge == "reach_out" and not (has_audience and may_speak) else urge
@@ -467,6 +485,8 @@ class LifeLoop:
         started = time.monotonic()
         used: list[str] = []
         reflection, ok = "", True
+        if urge == "continue" and self.project_file() is None:
+            urge = "build"  # nothing to pick back up
         if urge == "rest":  # a real rest: costs nothing, says nothing, and recovers energy
             self.drives.after("rest")
             self.store.add_episode("rest", [], "", 0.0, True, self.drives.mood())
@@ -488,12 +508,14 @@ class LifeLoop:
             log.exception("life episode failed")
             ok = False
         repeat = False
-        if ok and reflection:
+        if ok and reflection and urge != "continue":  # a project's next step may sound like the last one: that is progress
             for old in self.store.recent_journal(8):
                 if similar(reflection, old["text"]) >= 0.6:
                     repeat = True
                     break
         self.drives.after(urge, ok and not repeat)
+        if urge != "continue":
+            self._boosted_run = 0  # the boost is for a project's stretch, and starts over once she does something else
         if ok and reflection and not repeat:
             self.store.journal(reflection, kind=urge)
             self.board.post("journal" if urge == "reflect" else "finding", reflection, 0.5, source=urge)
@@ -535,8 +557,35 @@ class LifeLoop:
         except Exception:  # noqa: BLE001 - history is a bonus; never let it break her day
             log.exception("workspace snapshot failed")
 
+    def project_file(self) -> dict | None:
+        """The file she most recently touched under projects/ (the thing 'continue' picks back up), or None."""
+        ws = getattr(self.bot, "workspace", None)
+        if ws is None:
+            return None
+        try:
+            rows = ws.recent_files("projects", 1)
+        except Exception:  # noqa: BLE001
+            return None
+        return rows[0] if rows else None
+
+    def _mid_edit(self) -> bool:
+        f = self.project_file()
+        return bool(f) and time.time() - f["mtime"] < 6 * 3600
+
+    def _boost_extra(self) -> float:
+        """10% more tokens per minute for a project she is in the middle of; 5% for the second run, none for a third."""
+        return 0.0 if self._boosted_run >= 2 else 0.10 * (0.5 ** self._boosted_run)
+
     def _seed(self, urge: str) -> str:
         """Where this episode starts: a fresh seed, or (sometimes) one of her interests she hasn't covered."""
+        if urge == "continue":
+            f = self.project_file()
+            self._project = f["path"] if f else ""
+            if f:
+                ago = max(1, int((time.time() - f["mtime"]) / 60))
+                when = f"{ago} minutes ago" if ago < 120 else f"{ago // 60} hours ago" if ago < 2880 else f"{ago // 1440} days ago"
+                return (f"{f['path']} (you last touched it {when}). Look at its folder with fs_list and read the file first, "
+                        "then take ONE real step forward and save it with fs_write. Don't start something new.")
         recent = self.store.recent_seen("seed", 40, hours=24 * 14)
         self._gap_id = None
         bored = curiosity.boredom([j["text"] for j in self.store.recent_journal(5)])
@@ -575,6 +624,7 @@ class LifeLoop:
         registry = ObservedRegistry(bot.registry.subset(URGE_TOOLS[urge]), getattr(bot, "hud", None), self.store)
         registry.used = used
         registry.board = self.board
+        self._project = ""
         history = ConversationHistory(30)
         system = (
             prompts.IDENTITY + "\n\n" + LIFE_SYSTEM
@@ -583,6 +633,7 @@ class LifeLoop:
         )
         history.set_system(system)
         task = URGE_TASKS[urge].format(seed=self._seed(urge))
+        registry.project = self._project if urge == "continue" else ""
         covered = self.store.recent_seen("query", 8) + [j["text"][:70] for j in self.store.recent_journal(4)]
         if covered and urge in ("explore", "build", "reflect"):
             task += "\nAlready covered recently (do NOT repeat these): " + " | ".join(covered)
@@ -601,9 +652,13 @@ class LifeLoop:
         self.in_episode = True
         self.paused_for = None
         pacer = getattr(bot.nim, "pacer", None)
-        ep = pacer.episode(self.cfg.episode_tpm, self.cfg.episode_wall_s) if pacer is not None else None
+        extra = self._boost_extra() if (urge == "continue" and pacer is not None and self._mid_edit()) else 0.0
+        ep = pacer.episode(int(self.cfg.episode_tpm * (1 + extra)), self.cfg.episode_wall_s) if pacer is not None else None
+        if ep is not None and extra:
+            ep.boosted = True
+            self._boosted_run += 1
         try:
-            with use_episode(ep):
+            with use_episode(ep), (pacer.boost(extra) if extra else contextlib.nullcontext()):
                 try:
                     return await run_llm_turn(
                         self.cfg, bot.nim, registry, history, ctx, empty_reply="", tangled_reply="",

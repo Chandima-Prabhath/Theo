@@ -17,6 +17,7 @@ being cut off mid-thought.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -143,7 +144,8 @@ class LLMPacer:
                  db_path: str | None = None, clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
                  rng: random.Random | None = None) -> None:
-        self.rpm, self.tpm, self.lat_hi, self.lat_lo = rpm, tpm, lat_hi, lat_lo
+        self.rpm, self.base_tpm, self.lat_hi, self.lat_lo = rpm, tpm, lat_hi, lat_lo
+        self._tpm_mult = 1.0
         self._clock, self._wall, self._sleep = clock, wall, sleep
         self._rng = rng or random.Random()
         self._lock = threading.Lock()
@@ -165,6 +167,21 @@ class LLMPacer:
         self.db_path = db_path
         self._db: sqlite3.Connection | None = None
         self._open_db()
+
+    @property
+    def tpm(self) -> int:
+        return int(self.base_tpm * self._tpm_mult)
+
+    @contextlib.contextmanager
+    def boost(self, extra: float):
+        """Briefly allow ``extra`` (0.10 = 10%) more tokens per minute, e.g. while she is mid-edit on a project."""
+        with self._lock:
+            self._tpm_mult = 1.0 + max(0.0, min(extra, 0.15))  # never close to the soft-throttle point
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._tpm_mult = 1.0
 
     # ------------------------------------------------------------------ persistence
 
@@ -397,7 +414,7 @@ class LLMPacer:
             lat = list(self._lat)
             return {
                 "rpm_used": len(self._events), "rpm_limit": self.rpm,
-                "tpm_used": sum(e["tokens"] for e in self._events), "tpm_limit": self.tpm,
+                "tpm_used": sum(e["tokens"] for e in self._events), "tpm_limit": self.tpm, "boosted": self._tpm_mult > 1.0,
                 "pending": any(not e["final"] for e in self._events),
                 "latency_avg": round(sum(lat) / len(lat), 2) if lat else 0.0,
                 "latency_median": round(statistics.median(lat[-LAT_JUDGE:]), 2) if lat else 0.0,
