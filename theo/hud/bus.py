@@ -37,6 +37,7 @@ SHOWABLE_TOOLS = {
 }
 KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links", "board")
 SIZES = ("s", "m", "l", "xl", "full")
+FRAMES = ("glass", "neon", "terminal", "paper", "holo", "minimal")
 SLOTS = ("auto", "left", "right", "top", "bottom", "center")
 LIMITS = {"board": 0, "text": 6000, "list": 4000, "code": 8000, "metric": 160, "chart": 2000, "html": 40000, "links": 4000}
 MAX_WINDOWS = 16
@@ -104,7 +105,7 @@ class Desk:
     # ---------------------------------------------------------------- windows
 
     def put(self, kind: str, title: str, body: str = "", *, data: Any = None, key: str = "",
-            by: str = "theo", pinned: bool = False, size: str = "", slot: str = "") -> dict:
+            by: str = "theo", pinned: bool = False, size: str = "", slot: str = "", frame: str = "") -> dict:
         kind = kind if kind in KINDS else "text"
         title = " ".join(str(title or "").split())[:60] or "Note"
         if kind == "chart" and data is None:
@@ -117,7 +118,8 @@ class Desk:
         win = {"id": wid, "key": key, "kind": kind, "title": title, "body": body, "data": data, "by": by,
                "pinned": pinned or bool(existing and existing.get("pinned")), "ts": time.time(),
                "size": size if size in SIZES else (existing or {}).get("size", ""),
-               "slot": slot if slot in SLOTS else (existing or {}).get("slot", "")}
+               "slot": slot if slot in SLOTS else (existing or {}).get("slot", ""),
+               "frame": frame if frame in FRAMES else (existing or {}).get("frame", "")}
         self.windows.pop(wid, None)  # re-insert at the end: newest windows sort last
         self.windows[wid] = win
         while len(self.windows) > MAX_WINDOWS:  # evict the oldest window that is not pinned
@@ -286,8 +288,8 @@ class HudBus:
     # ----------------------------------------------------------------- desk
 
     def window(self, kind: str, title: str, body: str = "", *, data: Any = None, key: str = "",
-               by: str = "theo", pinned: bool = False, size: str = "", slot: str = "") -> dict:
-        win = self.desk.put(kind, title, body, data=data, key=key, by=by, pinned=pinned, size=size, slot=slot)
+               by: str = "theo", pinned: bool = False, size: str = "", slot: str = "", frame: str = "") -> dict:
+        win = self.desk.put(kind, title, body, data=data, key=key, by=by, pinned=pinned, size=size, slot=slot, frame=frame)
         self._emit(0, "window", win)
         return win
 
