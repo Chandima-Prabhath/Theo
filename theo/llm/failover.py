@@ -17,6 +17,7 @@ import time
 
 from theo.config import Config
 from theo.llm.client import NIMClient, NIMError, NIMResponse, OllamaClient
+from theo.llm.pacer import EpisodeBudget, LLMPacer, PacerWouldBlock
 
 log = logging.getLogger("theo.llm.failover")
 
@@ -30,6 +31,11 @@ class FailoverLLM:
             "nim": NIMClient(cfg),
             "ollama": OllamaClient(cfg),
         }
+        self.pacer: LLMPacer | None = None
+        if providers is None and getattr(cfg, "pacer_enabled", False):
+            self.pacer = LLMPacer(cfg.pacer_rpm, cfg.pacer_tpm, cfg.pacer_latency_hi_s, cfg.pacer_latency_lo_s,
+                                  db_path=cfg.pacer_db_path or None)
+            self.providers["nim"].pacer = self.pacer  # only the hosted API is rate limited
         self._down_until: dict[str, float] = {}
         self._last_error: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -60,6 +66,8 @@ class FailoverLLM:
                 call_kw.setdefault("attempts", 1)
             try:
                 response = client.chat(messages, tools, **call_kw)
+            except (EpisodeBudget, PacerWouldBlock):
+                raise  # the episode is over, not the provider: do not spill the work onto the fallback model
             except Exception as exc:  # noqa: BLE001 - any failure means "try the next one"
                 self._mark_down(name, str(exc))
                 errors.append(f"{name}: {exc}")

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 import requests
 
 from theo.config import Config
+from theo.llm.pacer import LLMPacer, has_media
 
 log = logging.getLogger("theo.llm")
 
@@ -84,6 +85,9 @@ class NIMError(RuntimeError):
     pass
 
 
+MEDIA_REFUSAL = "I can only process text right now."
+
+
 class NIMClient:
     """Small, dependency-light client for an OpenAI-style chat/completions endpoint.
 
@@ -96,6 +100,7 @@ class NIMClient:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.url = self._base_url().rstrip("/") + "/chat/completions"
+        self.pacer: LLMPacer | None = None  # set by FailoverLLM for the hosted API; the local server needs none
         self._session = requests.Session()
         self._session.headers.update({"Content-Type": "application/json", **self._auth_headers()})
 
@@ -130,6 +135,11 @@ class NIMClient:
         max_tokens: int | None = None,
         attempts: int = 2,
     ) -> NIMResponse:
+        if has_media(messages):  # text-only model: refuse before it costs a request or a token
+            if self.pacer is not None:
+                self.pacer.refused()
+            log.warning("%s: refused a non-text payload", self.name)
+            return NIMResponse(content=MEDIA_REFUSAL, finish_reason="refused")
         payload: dict = {
             "model": self.model,
             "messages": messages,
@@ -143,8 +153,11 @@ class NIMClient:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
+        pacer = self.pacer
+        est = pacer.estimate(messages, tools, payload["max_tokens"]) if pacer else 0
         last_error: str | None = None
         for attempt in range(max(1, attempts)):
+            ticket, t0 = (pacer.acquire(est) if pacer else None), time.monotonic()
             try:
                 headers = {"Accept": "text/event-stream" if stream else "application/json"}
                 r = self._session.post(
@@ -152,8 +165,13 @@ class NIMClient:
                     timeout=(5, self.timeout_s),
                 )
                 if r.status_code == 200:
-                    return self._parse_stream(r) if stream else self._parse_json(r)
+                    out = self._parse_stream(r) if stream else self._parse_json(r)
+                    if pacer:
+                        pacer.done(ticket, out.usage, time.monotonic() - t0)
+                    return out
                 last_error = f"HTTP {r.status_code}: {r.text[:300]}"
+                if pacer:
+                    pacer.failed(ticket, timeout=r.status_code == 429)
                 if r.status_code in {429, 500, 502, 503, 504}:
                     wait = 2.0 * (attempt + 1)
                     if attempt + 1 < attempts:
@@ -163,9 +181,14 @@ class NIMClient:
                 raise NIMError(last_error)
             except requests.RequestException as exc:
                 last_error = str(exc)
-                if attempt + 1 < attempts:
+                if pacer and ticket is not None:
+                    # a timeout means we were throttled: back off, and do not hammer it again right away
+                    pacer.failed(ticket, timeout=isinstance(exc, (requests.Timeout, requests.ConnectionError)))
+                if attempt + 1 < attempts and not (pacer and isinstance(exc, requests.Timeout)):
                     log.warning("%s request error; retrying: %s", self.name, last_error)
                     time.sleep(2.0 * (attempt + 1))
+                elif pacer and isinstance(exc, requests.Timeout):
+                    break  # never retry a timeout straight away
         raise NIMError(f"{self.name} request failed: {last_error}")
 
     # -------------------------------------------------------------- parsing

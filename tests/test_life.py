@@ -385,3 +385,33 @@ def test_she_waits_longer_when_she_spoke_last(tmp_path):
     bot.sessions = {1: Sess()}
     assert run(bot.life.maybe_start_chat()) is None
     assert not spoken
+
+
+def test_episode_out_of_budget_ends_with_a_handoff_not_a_cutoff(tmp_path):
+    from theo.llm.client import ToolCall
+    from theo.llm.pacer import LLMPacer
+
+    pacer = LLMPacer(sleep=lambda s: None)
+
+    class PacedNim(FakeNim):
+        def __init__(self, *r):
+            super().__init__(*r)
+            self.pacer = pacer
+            self.sizes = []
+
+        def chat(self, messages, tools=None, **kw):
+            est = 1500 if tools else 100
+            t = pacer.acquire(est)
+            out = super().chat(messages, tools, **kw)
+            pacer.done(t, {"total_tokens": 8000 if tools else 60}, 0.2)
+            self.sizes.append(bool(tools))
+            return out
+
+    nim = PacedNim(
+        NIMResponse(content="", tool_calls=[ToolCall("c1", "write_journal", {"text": "halfway through a thought"})]),
+        NIMResponse(content="I got halfway through the tide notes. Next time I will finish the second part."))
+    bot = make_bot(tmp_path, nim, episode_tpm=9000)
+    run(bot.life.live("reflect"))
+    eps = bot.life.store._all("SELECT reflection FROM episodes ORDER BY id DESC LIMIT 1")
+    assert nim.sizes == [True, False]  # one real step, then the no-tools hand-off
+    assert "paused: token budget" in eps[0]["reflection"] and "Next time" in eps[0]["reflection"]

@@ -19,6 +19,7 @@ from theo.access import Level
 from theo.llm import prompts
 from theo.llm.history import ConversationHistory
 from theo.llm.loop import run_llm_turn
+from theo.llm.pacer import EpisodeBudget, handoff as pacer_handoff, use_episode
 from theo.llm.tools import ToolContext
 from theo.life import seeds
 from theo.life.board import Board, render as render_board
@@ -504,6 +505,8 @@ class LifeLoop:
             if hud is not None:
                 hud.life_event(urge, reflection)
         note = reflection if not repeat else f"(repeat, not kept) {reflection}"
+        if getattr(self, "paused_for", None):
+            note = f"(paused: {self.paused_for}) {note}"
         self.store.add_episode(urge, used, note, time.monotonic() - started, ok and bool(reflection) and not repeat, self.drives.mood())
         self.store.set("drives", self.drives.dump())
         hud = getattr(self.bot, "hud", None)
@@ -577,14 +580,33 @@ class LifeLoop:
             level=Level.TRUSTED, turn_id=-1,
         )
         self.in_episode = True
+        self.paused_for = None
+        pacer = getattr(bot.nim, "pacer", None)
+        ep = pacer.episode(self.cfg.episode_tpm, self.cfg.episode_wall_s) if pacer is not None else None
         try:
-            return await run_llm_turn(
-                self.cfg, bot.nim, registry, history, ctx, empty_reply="", tangled_reply="",
-                max_iterations=self.cfg.life_max_steps, max_tokens=900,
-            )
+            with use_episode(ep):
+                try:
+                    return await run_llm_turn(
+                        self.cfg, bot.nim, registry, history, ctx, empty_reply="", tangled_reply="",
+                        max_iterations=self.cfg.life_max_steps, max_tokens=900,
+                    )
+                except EpisodeBudget as stop:  # out of budget: end cleanly with a note, never a cut-off thought
+                    self.paused_for = stop.reason
+                    return await self._handoff(history, stop.reason)
         finally:
             self.in_episode = False
             bot.hud.activity("")
+
+    async def _handoff(self, history, reason: str) -> str:
+        """A short closing note for an episode that ran out of budget: where she got to and what comes next."""
+        history.add("user", f"(You are out of {reason} for this round. In one or two plain sentences, say where you got to "
+                            "and what you would do next time. No tools.)")
+        try:
+            with pacer_handoff():
+                resp = await asyncio.to_thread(self.bot.nim.chat, history.messages, None, max_tokens=160)
+        except Exception:  # noqa: BLE001 - even the note can fail; the episode still ends
+            return ""
+        return resp.text
 
     def _now(self) -> str:
         from theo import clock

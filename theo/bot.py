@@ -79,6 +79,7 @@ class TheoBot(commands.Bot):
         self.voices = VoiceCatalog()
         self.tts = TTSRouter(cfg, self.voices)
         self._bg_tasks: set[asyncio.Task] = set()
+        self._wire_pacer()
         self.registry: ToolRegistry = build_default_registry()
         self.sessions: dict[int, VoiceSession] = {}
         self.text_histories: dict = {}
@@ -301,6 +302,21 @@ class TheoBot(commands.Bot):
 
     def greeting_inner(self) -> str:
         return self.life.greeting_inner() if self.life else ""
+
+    def _wire_pacer(self) -> None:
+        """Let the pacer tell the HUD when it is making her wait (called from worker threads)."""
+        pacer = getattr(self.nim, "pacer", None)
+        if pacer is None:
+            return
+
+        def notify(text: str) -> None:
+            loop = getattr(self, "loop", None)
+            try:
+                if loop is not None and loop.is_running():
+                    loop.call_soon_threadsafe(self.hud.toast, text, "warn", "", 3500)
+            except Exception:  # noqa: BLE001
+                pass
+        pacer.notify = notify
 
     # ----------------------------------------------------------- HUD input
 

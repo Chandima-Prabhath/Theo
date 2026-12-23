@@ -168,6 +168,14 @@ class Config:
 
     # resilience
     nim_timeout_s: float = 30.0
+    pacer_enabled: bool = True
+    pacer_rpm: int = 180
+    pacer_tpm: int = 11000
+    pacer_latency_hi_s: float = 4.0
+    pacer_latency_lo_s: float = 3.0
+    pacer_db_path: str = "pacer_state.db"
+    episode_tpm: int = 9000
+    episode_wall_s: float = 45.0
     filler_after_s: float = 5.0  # say "One moment" if the LLM takes longer (0 = off)
     turn_timeout_s: float = 90.0  # hard cap for one whole turn
     stale_utterance_s: float = 30.0  # drop queued speech older than this
@@ -259,6 +267,14 @@ class Config:
             phonon_languages=tuple(x.strip().lower()[:2] for x in _csv("PHONON_LANGUAGES", "en") if x.strip()),
             phonon_timeout_s=_float("PHONON_TIMEOUT_S", 20.0),
             nim_timeout_s=_float("NIM_TIMEOUT_S", 30.0),
+            pacer_enabled=os.environ.get("PACER", "1").strip().lower() not in ("0", "false", "no", "off"),
+            pacer_rpm=int(_float("PACER_RPM", 180)),
+            pacer_tpm=int(_float("PACER_TPM", 11000)),
+            pacer_latency_hi_s=_float("PACER_LATENCY_HI_S", 4.0),
+            pacer_latency_lo_s=_float("PACER_LATENCY_LO_S", 3.0),
+            pacer_db_path=os.environ.get("PACER_DB_PATH", "pacer_state.db").strip(),
+            episode_tpm=int(_float("EPISODE_TPM", 9000)),
+            episode_wall_s=_float("EPISODE_WALL_S", 45.0),
             filler_after_s=_float("FILLER_AFTER_S", 5.0),
             turn_timeout_s=_float("TURN_TIMEOUT_S", 90.0),
             stale_utterance_s=_float("STALE_UTTERANCE_S", 30.0),
