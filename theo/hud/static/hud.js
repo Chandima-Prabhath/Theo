@@ -38,10 +38,86 @@
     $("dial-label").textContent = name.toUpperCase();
     if (name === "desk") relayoutSoon();
   }
+  const TICON = { info: "i", good: "✓", warn: "!", bad: "✕", neutral: "●", theo: "T" };
   function toast(d) {
-    const t = el("div", "toast " + (d.tone || "info")); if (d.title) t.append(el("b", "", d.title)); t.append(document.createTextNode(d.text || ""));
-    const ms = d.ms || 6000; t.style.setProperty("--ms", ms + "ms");
-    $("toasts").append(t); setTimeout(() => { t.classList.add("out"); setTimeout(() => t.remove(), 320); }, ms); while ($("toasts").children.length > 5) $("toasts").firstChild.remove();
+    const tone = d.tone || "info", t = el("div", "toast " + tone), ms = d.ms || 6000;
+    const body = el("div", "tb"); if (d.title) body.append(el("b", "", d.title)); body.append(el("span", "", d.text || ""));
+    const x = el("span", "tx", "×"); t.append(el("span", "ti", TICON[tone] || "i"), body, x);
+    t.style.setProperty("--ms", ms + "ms"); t.setAttribute("role", "status");
+    let left = ms, started = Date.now(), timer = 0, gone = false;
+    const close = () => { if (gone) return; gone = true; clearTimeout(timer); t.classList.add("out"); setTimeout(() => t.remove(), 360); };
+    const arm = () => { started = Date.now(); timer = setTimeout(close, left); };
+    t.addEventListener("pointerenter", () => { clearTimeout(timer); left -= Date.now() - started; });
+    t.addEventListener("pointerleave", () => { if (!gone) arm(); });
+    t.addEventListener("click", close);
+    const box = $("toasts"); box.append(t); arm();
+    while (box.children.length > 5) box.firstChild.remove();
+  }
+
+  // ------------------------------------------------------------------ voice (Theo speaking through this browser)
+  const SP = { audio: null, raf: 0, timer: 0, words: [], cum: [], hide: 0, pending: 0, wait: 0 };
+  try { S.sound = localStorage.getItem("theo_sound") !== "0"; } catch (e) { S.sound = true; }
+  function soundUi() { const b = $("btn-sound"); b.setAttribute("aria-pressed", String(S.sound)); b.title = S.sound ? "Theo's voice is on in this browser (click to mute)" : "Theo's voice is muted in this browser"; }
+  function setSound(on) {
+    S.sound = on; try { localStorage.setItem("theo_sound", on ? "1" : "0"); } catch (e) { /* private mode */ }
+    if (!on && SP.audio) SP.audio.muted = true; if (on && SP.audio) SP.audio.muted = false;
+    soundUi(); toast({ text: on ? "Voice on. I'll talk through this browser." : "Voice muted. I'll still show my words.", tone: "neutral", ms: 2600 });
+  }
+  function speechStop() {
+    cancelAnimationFrame(SP.raf); clearTimeout(SP.timer); clearTimeout(SP.hide); clearTimeout(SP.pending);
+    if (SP.audio) { try { SP.audio.pause(); } catch (e) { /* gone */ } SP.audio.onended = SP.audio.onerror = null; SP.audio = null; }
+    document.body.classList.remove("speaking-web"); $("caption").classList.remove("talking");
+  }
+  function capShow(text, mode) {
+    const c = $("caption"), box = $("cap-text"); box.replaceChildren(); box.classList.toggle("plain", mode === "plain");
+    SP.words = []; SP.cum = [];
+    if (mode === "plain") box.textContent = text;
+    else {
+      let total = 0;
+      (text.match(/\S+\s*/g) || []).forEach(w => {
+        const sp = el("span", "w", w); box.append(sp); SP.words.push(sp);
+        const core = w.trim(); total += core.length + 2 + (/[,;:]$/.test(core) ? 3 : 0) + (/[.!?…]$/.test(core) ? 7 : 0); SP.cum.push(total);
+      });
+      SP.cum = SP.cum.map(v => v / (total || 1));
+    }
+    $("cap-prog").style.transform = "scaleX(0)"; c.classList.add("on");
+  }
+  function karaoke(frac) {
+    let n = SP.cum.findIndex(v => frac <= v); if (n < 0) n = SP.words.length - 1;
+    SP.words.forEach((w, i) => { w.classList.toggle("done", i < n); w.classList.toggle("now", i === n); });
+    $("cap-prog").style.transform = "scaleX(" + Math.max(0, Math.min(1, frac)) + ")";
+  }
+  function speechEnd() {
+    cancelAnimationFrame(SP.raf); document.body.classList.remove("speaking-web"); $("caption").classList.remove("talking");
+    SP.words.forEach(w => { w.classList.add("done"); w.classList.remove("now"); }); $("cap-prog").style.transform = "scaleX(1)";
+    SP.hide = setTimeout(() => $("caption").classList.remove("on"), 2600);
+  }
+  function speak(d) {
+    const text = (d.text || "").trim(); if (!text) return;
+    speechStop(); capShow(text, "karaoke"); const c = $("caption"); c.querySelector(".cap-note").textContent = "";
+    const reading = Math.max(1.6, text.length / 15) * 1000, began = performance.now();
+    const silent = (note) => {  // no sound (muted, blocked, or no engine): the words still light up at a reading pace
+      if (note) c.querySelector(".cap-note").textContent = note;
+      c.classList.add("talking"); document.body.classList.add("speaking-web");
+      const tick = () => { const f = (performance.now() - began) / reading; karaoke(Math.min(1, f)); if (f < 1) SP.raf = requestAnimationFrame(tick); else speechEnd(); };
+      SP.raf = requestAnimationFrame(tick);
+    };
+    if (!d.url) return silent("voice offline");
+    const a = new Audio(d.url); SP.audio = a; a.muted = !S.sound; a.preload = "auto";
+    a.onerror = () => { if (SP.audio === a) { SP.audio = null; silent("voice offline"); } };
+    a.onended = () => { if (SP.audio === a) { karaoke(1); speechEnd(); SP.audio = null; } };
+    const frame = () => {
+      if (SP.audio !== a) return;
+      const dur = a.duration; karaoke(isFinite(dur) && dur > 0 ? a.currentTime / dur : (a.currentTime * 1000) / reading);
+      SP.raf = requestAnimationFrame(frame);
+    };
+    a.play().then(() => {
+      c.classList.add("talking"); document.body.classList.add("speaking-web"); if (!S.sound) c.querySelector(".cap-note").textContent = "muted"; frame();
+    }).catch(() => {  // the browser wants a click before it allows sound
+      SP.audio = null; silent("click anywhere to enable sound");
+      const unlock = () => { document.removeEventListener("pointerdown", unlock, true); try { const u = new Audio(); u.play().catch(() => {}); } catch (e) { /* ignore */ } };
+      document.addEventListener("pointerdown", unlock, true);
+    });
   }
 
   // ------------------------------------------------------------------ call
@@ -52,14 +128,17 @@
   }
   let capTimer = 0;
   function caption(text) {
-    const c = $("caption"); c.textContent = text; c.classList.add("on"); clearTimeout(capTimer);
-    capTimer = setTimeout(() => c.classList.remove("on"), Math.min(14000, 3500 + text.length * 55));
+    speechStop(); capShow(text, "plain"); $("caption").querySelector(".cap-note").textContent = "";
+    $("cap-prog").style.transform = "scaleX(1)"; capTimer = setTimeout(() => $("caption").classList.remove("on"), Math.min(14000, 3500 + text.length * 55));
   }
   function addLine(l) {
     const feed = $("feed"), d = el("div", "line " + (l.role === "theo" ? "theo" : "") + (l.to_theo === false ? " aside" : ""));
     d.append(el("div", "who", l.who + (l.to_theo === false && l.role !== "theo" ? "  ·  not to me" : "")), el("div", "t", l.text));
     feed.append(d); while (feed.children.length > 80) feed.firstChild.remove(); feed.scrollTop = feed.scrollHeight;
-    if (l.role === "theo") caption(l.text);
+    if (l.role === "theo") {
+      if (l.speaks && Date.now() / 1000 - (l.ts || 0) < 30) { clearTimeout(SP.pending); SP.pending = setTimeout(() => caption(l.text), 15000); }  // her voice is on its way
+      else caption(l.text);
+    }
     else if (l.to_theo !== false) document.querySelectorAll(".person").forEach(p => { if (p.dataset.name === l.who) { p.classList.add("talking"); setTimeout(() => p.classList.remove("talking"), 1800); } });
   }
   function stats(s) {
@@ -341,6 +420,7 @@
       case "state": setState(d.state); break;
       case "roster": roster(d.members); break;
       case "line": addLine(d); break;
+      case "speak": clearTimeout(capTimer); speak(d); break;
       case "stats": stats(d); break;
       case "window": upsertWindow(d); break;
       case "window_close": removeWindow(d.id); break;
@@ -412,7 +492,7 @@
     send({ type: "say", text: t });
   });
   document.querySelectorAll("#dial [data-view]").forEach(b => { b.onclick = () => { view(b.dataset.view); dialOpen(false); }; });
-  $("btn-palette").onclick = palOpen; $("dial-palette").onclick = () => { dialOpen(false); palOpen(); }; $("btn-logout").onclick = logout;
+  $("btn-sound").onclick = () => setSound(!S.sound); soundUi(); $("btn-palette").onclick = palOpen; $("dial-palette").onclick = () => { dialOpen(false); palOpen(); }; $("btn-logout").onclick = logout;
   const tool = (fn) => () => { view("desk"); fn(); dialOpen(false); };
   $("btn-tile").onclick = tool(() => arrange("tile")); $("btn-cascade").onclick = tool(() => arrange("cascade")); $("btn-tidy").onclick = tool(() => arrange("tidy"));
   $("btn-closeall").onclick = tool(() => [...wins.values()].forEach(r => { if (!r.w.pinned) { send({ type: "close", id: r.w.id }); removeWindow(r.w.id); } }));

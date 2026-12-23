@@ -254,6 +254,15 @@ def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
             bus.unsubscribe(queue)
         return sock
 
+    async def audio(request: web.Request) -> web.Response:
+        if session_of(request, auth, touch=False) is None:
+            return web.Response(status=401, text="log in first")
+        got = bus.clips.get(request.match_info["cid"])
+        if got is None:
+            return web.Response(status=404, text="gone")
+        data, mime = got
+        return web.Response(body=data, content_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
     async def healthz(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
@@ -264,6 +273,7 @@ def build_app(bus: HudBus, auth: HudAuth) -> web.Application:
     app.router.add_post("/logout", logout)
     app.router.add_get("/api/state", state)
     app.router.add_get("/ws", ws)
+    app.router.add_get("/audio/{cid}", audio)
     app.router.add_get("/healthz", healthz)
     return app
 

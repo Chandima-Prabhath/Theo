@@ -281,7 +281,7 @@ def test_she_starts_a_conversation_when_the_call_goes_quiet(tmp_path):
             self.guild = NS(id=1)
             self.channel = NS(members=[NS(bot=False, display_name="Chamlema", id=5)])
             self._last_heard = _t.monotonic() - 100
-            self._last_playback_end = 0.0
+            self._last_playback_end = _t.monotonic() - 100
 
         def is_free(self):
             return True
@@ -328,7 +328,7 @@ def test_starter_is_dropped_if_the_call_moves_on_while_it_is_written(tmp_path):
             self.guild = NS(id=1)
             self.channel = NS(members=[NS(bot=False, display_name="Chamlema", id=5)])
             self._last_heard = _t.monotonic() - 100
-            self._last_playback_end = 0.0
+            self._last_playback_end = _t.monotonic() - 100
             self.voice = object()
 
         def is_free(self):
@@ -369,7 +369,7 @@ def test_she_waits_longer_when_she_spoke_last(tmp_path):
             self.guild = NS(id=1)
             self.channel = NS(members=[NS(bot=False, display_name="C", id=5)])
             self._last_heard = _t.monotonic() - 50  # 50s: enough normally, not after she just spoke
-            self._last_playback_end = 0.0
+            self._last_playback_end = _t.monotonic() - 100
             self.voice = object()
             self.nim = FakeNim(NIMResponse(content="Tide pools are wild."))
 

@@ -26,6 +26,8 @@ import time
 from collections import deque
 from typing import Any, Awaitable, Callable
 
+from theo.hud.clips import ClipStore
+
 log = logging.getLogger("theo.hud")
 
 # tool results that are safe and useful to show on a screen others may be watching.
@@ -201,6 +203,7 @@ class HudBus:
     def __init__(self, desk_path: str | None = None) -> None:
         self.guilds: dict[int, GuildHud] = {}
         self.desk = Desk(desk_path)
+        self.clips = ClipStore()
         self.mind: dict[str, Any] = {"activity": "", "vitals": {}, "mood": "", "goals": [], "interests": [], "paused": False}
         self.feed: deque[dict] = deque(maxlen=40)  # what Theo has been up to (journal-like events)
         self._subs: set[tuple[asyncio.Queue, int | None, bool]] = set()
@@ -275,10 +278,19 @@ class HudBus:
         self._g(guild_id).members = members
         self._emit(guild_id, "roster", {"members": members})
 
-    def line(self, guild_id: int, who: str, text: str, *, role: str = "user", to_theo: bool = True) -> None:
+    def line(self, guild_id: int, who: str, text: str, *, role: str = "user", to_theo: bool = True, speaks: bool = False) -> None:
         item = {"id": next(self._ids), "who": who, "text": text[:400], "role": role, "to_theo": to_theo, "ts": time.time()}
+        if speaks:
+            item["speaks"] = True  # a spoken version follows as a "speak" event
         self._g(guild_id).transcript.append(item)
         self._emit(guild_id, "line", item)
+
+    def speak(self, guild_id: int, text: str, audio: bytes | None = None, mime: str = "audio/mpeg") -> None:
+        """Theo says ``text`` through the browser. No audio still animates the words at reading pace."""
+        url = ""
+        if audio:
+            url = "/audio/" + self.clips.put(audio, mime)
+        self._emit(guild_id, "speak", {"text": text[:600], "url": url, "mime": mime})
 
     def stats(self, guild_id: int, **stats: Any) -> None:
         g = self._g(guild_id)

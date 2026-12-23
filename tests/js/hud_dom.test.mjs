@@ -120,7 +120,7 @@ T.view("desk");
 
 // ---- call + mind live events
 T.onEvent({ type: "line", data: { who: "Theo", text: "Hello there", role: "theo", to_theo: true } });
-ok(d.getElementById("caption").textContent === "Hello there" && d.getElementById("caption").classList.contains("on") && d.querySelector("#feed .line.theo"), "caption and transcript");
+ok(d.getElementById("cap-text").textContent === "Hello there" && d.getElementById("caption").classList.contains("on") && d.querySelector("#feed .line.theo"), "caption and transcript");
 T.onEvent({ type: "life", data: { kind: "think", text: "Wondering", ts: Date.now() / 1000 } });
 ok(d.querySelector("#life .event").textContent.includes("Wondering"), "life event");
 
@@ -173,4 +173,30 @@ ok(["b-weather", "b-timer", "b-term", "b-radar", "b-heat", "b-poll", "b-sticky",
 ok(!wd.querySelector(".b-term b") && !wd.querySelector(".b-sticky i"), "widget text is never parsed as html");
 const pollBtn = wd.querySelector(".b-poll button"); pollBtn.click(); ok(sent.at(-1).type === "say" && sent.at(-1).text === "I vote: A", "poll sends the choice");
 const tgo = wd.querySelector(".b-timer .b-btn"); tgo.click(); ok(tgo.textContent === "Pause", "timer starts"); tgo.click();
+
+// ---- Theo speaking through the browser: words light up in step with the audio
+{
+  const played = [];
+  w.Audio = class { constructor(u) { this.url = u; this.duration = 4; this.currentTime = 0; played.push(this); } play() { return Promise.resolve(); } pause() {} };
+  const cap = d.getElementById("caption"), box = d.getElementById("cap-text");
+  T.onEvent({ type: "line", guild: 1, data: { id: 90, who: "Theo", text: "Hello there my friend. How are you?", role: "theo", speaks: true, ts: Date.now() / 1000 } });
+  ok(box.textContent === "Hello there", "caption waits for her voice");
+  T.onEvent({ type: "speak", guild: 1, data: { text: "Hello there my friend. How are you?", url: "/audio/abc", mime: "audio/mpeg" } });
+  await new Promise(r => setTimeout(r, 30));
+  ok(cap.classList.contains("on") && played.length === 1 && played[0].url === "/audio/abc", "audio starts");
+  const words = box.querySelectorAll(".w");
+  ok(words.length === 7, "one span per word");
+  played[0].currentTime = 2.0; await new Promise(r => setTimeout(r, 60));
+  ok(box.querySelectorAll(".w.now").length === 1 && box.querySelectorAll(".w.done").length >= 3 && box.querySelectorAll(".w.done").length < 7, "highlight follows the audio");
+  ok(cap.classList.contains("talking"), "speaking indicator");
+  played[0].onended(); ok(box.querySelectorAll(".w.done").length === 7, "all words done at the end");
+  d.getElementById("btn-sound").click(); ok(d.getElementById("btn-sound").getAttribute("aria-pressed") === "false", "mute toggle");
+  d.getElementById("btn-sound").click();
+  T.onEvent({ type: "speak", guild: 1, data: { text: "No engine today.", url: "" } });
+  await new Promise(r => setTimeout(r, 30)); ok(d.querySelectorAll("#cap-text .w").length === 3 && cap.querySelector(".cap-note").textContent === "voice offline", "silent karaoke without audio");
+  const before = d.querySelectorAll(".toast").length;
+  T.onEvent({ type: "toast", guild: 0, data: { title: "Heads up", text: "Built a thing", tone: "good", ms: 3000 } });
+  const tt = d.querySelector(".toast:last-child"); ok(d.querySelectorAll(".toast").length === before + 1 && tt.querySelector(".ti").textContent === "✓" && tt.querySelector("b").textContent === "Heads up", "toast has icon, title and text");
+  tt.click(); await new Promise(r => setTimeout(r, 420)); ok(d.querySelectorAll(".toast").length === before, "click dismisses a toast");
+}
 console.log(fail ? fail + " failed" : "all ok"); process.exit(fail ? 1 : 0);
