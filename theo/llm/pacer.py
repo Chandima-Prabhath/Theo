@@ -284,8 +284,8 @@ class LLMPacer:
                     break
             else:
                 waits.append((WINDOW_S, "token budget"))
-        if len(self._events) >= self.rpm:
-            oldest = min(e["t"] for e in self._events)
+        if sum(1 for e in self._events if e.get("rpm", True)) >= self.rpm:
+            oldest = min(e["t"] for e in self._events if e.get("rpm", True))
             waits.append((oldest + WINDOW_S - now, "request budget"))
         if not waits:
             return 0.0, ""
@@ -393,6 +393,25 @@ class LLMPacer:
             self._backoff = False
             log.info("pacer: latency back to %.1fs, normal pace", med)
 
+    def try_charge(self, est: int) -> tuple[bool, float, str]:
+        """Spend ``est`` tokens of the budget on something that is not an API call (a program whose output she will read
+        back). Never waits: returns (False, seconds_until_it_fits, why) when the budget can't take it right now."""
+        ep = _episode.get()
+        with self._lock:
+            now = self._clock()
+            wait, why = self._need(est, now)
+            if wait > 0:
+                return False, wait, why
+            if ep is not None:
+                stop = ep.stop_reason(est)
+                if stop:
+                    return False, 0.0, "episode " + stop
+            self._events.append({"id": 0, "t": now, "w": self._wall(), "tokens": est, "final": True, "rpm": False})
+            self._save()
+        if ep is not None:
+            ep.spent += est
+        return True, 0.0, ""
+
     def refused(self) -> None:
         self.refusals += 1
 
@@ -413,7 +432,7 @@ class LLMPacer:
             self._trim(now)
             lat = list(self._lat)
             return {
-                "rpm_used": len(self._events), "rpm_limit": self.rpm,
+                "rpm_used": sum(1 for e in self._events if e.get("rpm", True)), "rpm_limit": self.rpm,
                 "tpm_used": sum(e["tokens"] for e in self._events), "tpm_limit": self.tpm, "boosted": self._tpm_mult > 1.0,
                 "pending": any(not e["final"] for e in self._events),
                 "latency_avg": round(sum(lat) / len(lat), 2) if lat else 0.0,

@@ -175,6 +175,12 @@ class Config:
     pacer_latency_lo_s: float = 3.0
     pacer_db_path: str = "pacer_state.db"
     episode_tpm: int = 9000
+    vm_fuel: int = 2_000_000_000
+    vm_timeout_s: float = 5.0
+    vm_memory_mb: int = 64
+    vm_output_cap: int = 65536
+    vm_isolate: bool = False
+    javy_path: str = ""
     workspace_enabled: bool = True
     workspace_path: str = "/srv/theo/workspace"
     workspace_file_cap: int = 262144
@@ -278,6 +284,12 @@ class Config:
             pacer_latency_lo_s=_float("PACER_LATENCY_LO_S", 3.0),
             pacer_db_path=os.environ.get("PACER_DB_PATH", "pacer_state.db").strip(),
             episode_tpm=int(_float("EPISODE_TPM", 9000)),
+            vm_fuel=int(_float("VM_FUEL", 2_000_000_000)),
+            vm_timeout_s=_float("VM_TIMEOUT_S", 5.0),
+            vm_memory_mb=int(_float("VM_MEMORY_MB", 64)),
+            vm_output_cap=int(_float("VM_OUTPUT_CAP", 65536)),
+            vm_isolate=os.environ.get("VM_ISOLATE", "0").strip().lower() in ("1", "true", "yes", "on"),
+            javy_path=os.environ.get("JAVY_PATH", "").strip(),
             workspace_enabled=os.environ.get("WORKSPACE", "1").strip().lower() not in ("0", "false", "no", "off"),
             workspace_path=os.environ.get("WORKSPACE_PATH", "/srv/theo/workspace").strip(),
             workspace_file_cap=int(_float("WORKSPACE_FILE_CAP", 262144)),

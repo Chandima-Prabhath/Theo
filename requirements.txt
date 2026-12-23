@@ -17,5 +17,6 @@ edge-tts>=7.0
 moonshine-voice>=0.1.6
 webrtcvad-wheels>=2.0.14
 numpy>=1.26
+wasmtime>=25.0  # the VM: run WebAssembly in a box (theo/computer/vm.py)
 ddgs>=9.0  # free web search (falls back to DuckDuckGo HTML / Wikipedia if missing)
 aiohttp>=3.9

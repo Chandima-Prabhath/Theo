@@ -6,6 +6,7 @@ import json
 import time
 
 from theo.access import Level
+from theo.computer.vm import Vm, VmResult
 from theo.computer.workspace import Workspace, WorkspaceError
 from theo.llm.tools import ToolContext, ToolRegistry
 
@@ -108,3 +109,75 @@ def register(registry: ToolRegistry) -> None:
             return (f"{s['files']} files, {s['bytes'] // 1024} KB of {s['byte_cap'] // 1048576} MB used. "
                     f"{s['unsaved']} unsaved change(s). Last snapshot: " + (f"{last['rev']} {last['subject']}" if last else "none") + ".")
         return await run(ctx, go)
+
+
+# ------------------------------------------------------------------------------------------ running code
+
+def _vm(ctx: ToolContext) -> Vm | None:
+    bot = ctx.bot
+    ws = getattr(bot, "workspace", None) if bot is not None else None
+    if ws is None:
+        return None
+    vm = getattr(bot, "vm", None)
+    if vm is None:
+        cfg = bot.cfg
+        vm = Vm(ws, fuel=cfg.vm_fuel, timeout_s=cfg.vm_timeout_s, memory_mb=cfg.vm_memory_mb, out_cap=cfg.vm_output_cap,
+                javy_path=cfg.javy_path or None, isolate=cfg.vm_isolate)
+        bot.vm = vm
+    return vm
+
+
+def _afford(ctx: ToolContext, est: int) -> VmResult | None:
+    """Running code spends the same token budget as thinking does, because its output is read back by the model.
+    If the budget can't take it right now the run is deferred, not failed: she sees it and decides to come back."""
+    pacer = getattr(getattr(ctx.bot, "nim", None), "pacer", None)
+    if pacer is None:
+        return None
+    ok, wait, why = pacer.try_charge(est)
+    if ok:
+        return None
+    return VmResult(status="deferred", reason=f"tpm_budget: not enough room in the token budget right now ({why}"
+                    + (f", about {wait:.0f}s" if wait else "") + "). Nothing ran. Save your plan and run it in a later round.")
+
+
+def register_vm(registry: ToolRegistry) -> None:
+    @registry.register(_fn("run_js", "Run a small JavaScript program on your computer (no internet, a few seconds, limited memory). "
+                           "console.log shows up as the output. The object `files` holds the files you pass in `inputs`; add or "
+                           "change entries in `files` and they are saved under `cwd`. `argv` and `stdin` are also available.",
+                           {"source": {"type": "string"}, "stdin": {"type": "string"},
+                            "inputs": {"type": "array", "items": {"type": "string"}, "description": "Workspace files to hand to the program"},
+                            "cwd": {"type": "string", "description": "Folder for relative file names (default scratch)"}}, ["source"]),
+                       min_level=Level.MEMBER)
+    async def run_js(ctx: ToolContext, args: dict) -> str:
+        vm = _vm(ctx)
+        if vm is None:
+            return NO_COMPUTER
+        source, cwd = str(args.get("source") or ""), str(args.get("cwd") or "scratch").strip("/") or "scratch"
+        if (d := _afford(ctx, len(source) // 3 + 500)) is not None:
+            return d.summary()
+        files: dict[str, str] = {}
+        try:
+            for path in (args.get("inputs") or [])[:20]:
+                full = vm.ws.resolve(str(path), must_exist=True)
+                rel = full.relative_to(vm.ws.resolve(cwd)).as_posix() if full.is_relative_to(vm.ws.resolve(cwd)) else full.name
+                files[rel] = vm.ws.read(str(path))
+        except WorkspaceError as exc:
+            return str(exc)
+        res = await asyncio.to_thread(vm.run_js, source, str(args.get("stdin") or "") or None, files, cwd)
+        return res.summary()
+
+    @registry.register(_fn("run_wasm", "Run a WebAssembly (WASI) module that is saved on your computer, e.g. projects/x/tool.wasm. "
+                           "It gets the project folder as /work, no internet, a few seconds.",
+                           {"path": PATH, "args": {"type": "array", "items": {"type": "string"}}, "stdin": {"type": "string"},
+                            "project": {"type": "string", "description": "Folder mounted as /work (default: the module's own folder)"}},
+                           ["path"]), min_level=Level.MEMBER)
+    async def run_wasm(ctx: ToolContext, args: dict) -> str:
+        vm = _vm(ctx)
+        if vm is None:
+            return NO_COMPUTER
+        path = str(args.get("path") or "")
+        if (d := _afford(ctx, 600)) is not None:
+            return d.summary()
+        project = str(args.get("project") or "").strip("/") or (path.rsplit("/", 1)[0] if "/" in path else "scratch")
+        res = await asyncio.to_thread(vm.run_wasm, path, [str(a) for a in args.get("args") or []], str(args.get("stdin") or "") or None, project)
+        return res.summary()

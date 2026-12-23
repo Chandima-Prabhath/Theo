@@ -35,3 +35,4 @@ theo_memory.db*
 settings.json
 voices_cache.json
 pacer_state.db*
+theo/computer/bin/
