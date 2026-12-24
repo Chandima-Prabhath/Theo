@@ -42,10 +42,11 @@ def test_slow_viewer_never_blocks_the_bot():
 
 def test_tool_results_are_filtered():
     bus = HudBus()
-    bus.tool(1, "get_current_time", "It is noon")
+    bus.tool(1, "list_voices", "Ava, Zoey")
+    bus.tool(1, "get_current_time", "It is noon")  # she answers this out loud; no duplicate window
     bus.tool(1, "recall", "Alex is in therapy")  # memory tools are never shown
-    bus.tool(1, "roll_dice", "PERMISSION DENIED x")
-    assert [p["title"] for p in bus.snapshot(1)["desk"]] == ["Time"]
+    bus.tool(1, "list_channels", "PERMISSION DENIED x")
+    assert [p["title"] for p in bus.snapshot(1)["desk"]] == ["Voices"]
 
 
 def principal(uid=1, name="Alex", level=Level.MEMBER, guild=1):

@@ -37,7 +37,7 @@ ok(d.querySelectorAll(".bar-row").length === 2, "chart bars");
 ok(d.querySelectorAll(".person").length === 1, "roster");
 ok(d.getElementById("mood").textContent === "curious" && d.querySelectorAll("#goals li").length === 1 && d.querySelectorAll("#interests .chip").length === 1 && d.querySelectorAll(".ring").length === 2, "mind view");
 ok(d.getElementById("activity").textContent.includes("reading about tides"), "activity ticker");
-ok(d.getElementById("empty").classList.contains("off"), "empty state hidden");
+ok(d.getElementById("empty").classList.contains("docked") && !d.getElementById("empty").classList.contains("off"), "orb docks into the corner, never disappears");
 
 // ---- boards made of blocks
 const board = [
@@ -147,7 +147,7 @@ d.querySelector("#dbg-list .drow:last-child").click(); ok([...d.querySelectorAll
 [...d.querySelectorAll("#dbg-actions .mini")].find(b => b.textContent === "Pause free time").click(); ok(sent.at(-1).type === "admin" && sent.at(-1).action === "life_pause", "admin action");
 T.view("debug"); ok(d.getElementById("view-debug").classList.contains("on"), "debug view for admins");
 
-T.onEvent({ type: "snapshot", me: ME, hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win:not(.closing)").length === 0 && !d.getElementById("empty").classList.contains("off"), "snapshot reconciles desk");
+T.onEvent({ type: "snapshot", me: ME, hud: {}, desk: [], mind: {} }); ok(d.querySelectorAll(".win:not(.closing)").length === 0 && !d.getElementById("empty").classList.contains("docked"), "snapshot reconciles desk");
 
 // ---- the dial replaces the sidebar
 ok(!d.getElementById("rail") && d.getElementById("dial"), "no sidebar, there is a dial");

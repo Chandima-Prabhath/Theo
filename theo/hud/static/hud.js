@@ -85,12 +85,12 @@
   }
   function karaoke(frac) {
     let n = SP.cum.findIndex(v => frac <= v); if (n < 0) n = SP.words.length - 1;
-    SP.words.forEach((w, i) => { w.classList.toggle("done", i < n); w.classList.toggle("now", i === n); });
+    SP.words.forEach((w, i) => { w.classList.toggle("shown", i <= n); w.classList.toggle("done", i < n); w.classList.toggle("now", i === n); });
     $("cap-prog").style.transform = "scaleX(" + Math.max(0, Math.min(1, frac)) + ")";
   }
   function speechEnd() {
     cancelAnimationFrame(SP.raf); document.body.classList.remove("speaking-web"); $("caption").classList.remove("talking");
-    SP.words.forEach(w => { w.classList.add("done"); w.classList.remove("now"); }); $("cap-prog").style.transform = "scaleX(1)";
+    SP.words.forEach(w => { w.classList.add("shown", "done"); w.classList.remove("now"); }); $("cap-prog").style.transform = "scaleX(1)";
     SP.hide = setTimeout(() => $("caption").classList.remove("on"), 2600);
   }
   function speak(d) {
@@ -345,7 +345,19 @@
     if (rec) { wins.delete(id); delete layout[id]; saveLayout(); if (reduce) rec.el.remove(); else { rec.el.classList.add("closing"); setTimeout(() => rec.el.remove(), 280); } }
     updateEmpty();
   }
-  function updateEmpty() { $("empty").classList.toggle("off", wins.size > 0); $("wincount").textContent = wins.size ? wins.size + " window" + (wins.size > 1 ? "s" : "") : ""; }
+  // The big orb never disappears: with windows on the desk it shrinks into the top-left corner.
+  function dockOrb() {
+    const em = $("empty"), box = em.firstElementChild, cv = $("orb"); if (!box || !cv) return;
+    const docked = wins.size > 0; em.classList.toggle("docked", docked);
+    if (!docked) { box.style.removeProperty("--dx"); box.style.removeProperty("--dy"); box.style.removeProperty("--ds"); return; }
+    const was = em.classList.contains("docked"), prev = box.style.transform; box.style.transition = "none"; box.style.transform = "none";
+    const r = cv.getBoundingClientRect(), host = em.getBoundingClientRect(), size = 96;
+    const dx = 6 + size / 2 - (r.left - host.left + r.width / 2), dy = 4 + size / 2 - (r.top - host.top + r.height / 2);
+    box.style.transform = prev; void box.offsetWidth; box.style.transition = "";
+    box.style.setProperty("--dx", dx + "px"); box.style.setProperty("--dy", dy + "px"); box.style.setProperty("--ds", String(size / r.width));
+  }
+  addEventListener("resize", () => { try { dockOrb(); } catch (_) {} });
+  function updateEmpty() { dockOrb(); $("wincount").textContent = wins.size ? wins.size + " window" + (wins.size > 1 ? "s" : "") : ""; }
   function loadDesk(list) {
     const ids = new Set((list || []).map(w => w.id));
     [...wins.keys()].forEach(id => { if (!ids.has(id)) removeWindow(id); });
@@ -665,7 +677,7 @@
   function frame(ts) {
     const t = ts / 1000, c = color(); S.t += (reduce ? .05 : ({ idle: .12, listening: .35, thinking: 1.6, speaking: .7 }[S.state] || .2)) * .016;
     S.target = { idle: .05, listening: .22 + .06 * Math.sin(t * 2), thinking: .35, speaking: .45 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) }[S.state] || .1; S.level += (S.target - S.level) * .08;
-    try { orb(cvMini, t, /^#/.test(c) ? c : "#5b9dff", false); if (!$("empty").classList.contains("off")) orb(cvBig, t, /^#/.test(c) ? c : "#5b9dff", true); } catch (_) {}
+    try { orb(cvMini, t, /^#/.test(c) ? c : "#5b9dff", false); orb(cvBig, t, /^#/.test(c) ? c : "#5b9dff", true); } catch (_) {}
     requestAnimationFrame(frame);
   }
   try { requestAnimationFrame(frame); } catch (_) {}

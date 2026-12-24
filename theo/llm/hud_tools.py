@@ -7,6 +7,7 @@ break the page and what she builds is always drawn with safe components.
 from __future__ import annotations
 
 import json
+import re
 
 from theo.access import Level
 from theo.hud import blocks as B
@@ -28,12 +29,17 @@ def _hud(ctx: ToolContext):
 
 
 def _json(v, default):
-    """Models sometimes send JSON as a string; accept both."""
+    """Models sometimes send JSON as a string (even JavaScript-style: bare keys, single quotes); accept all of it."""
     if isinstance(v, str):
         try:
             return json.loads(v)
         except ValueError:
-            return default
+            loose = re.sub(r"([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', v.replace("'", '"'))
+            loose = re.sub(r",\s*([}\]])", r"\1", loose)
+            try:
+                return json.loads(loose)
+            except ValueError:
+                return default
     return v if v is not None else default
 
 
@@ -79,7 +85,7 @@ def register(registry: ToolRegistry) -> None:
 
     @registry.register(_fn(
         "hud_template",
-        "Put a ready-made layout on the screen from simple data (fastest way to show something good). Templates: "
+        "Put a ready-made layout on the screen from simple data. For clocks, timers and countdowns use widget_show instead. Templates: "
         + _TEMPLATES + ". Give the same key to update it in place.",
         {"name": {"type": "string", "enum": list(B.TEMPLATES)}, "title": _S,
          "data": {"type": "object", "description": "the fields that template expects"},
@@ -88,7 +94,14 @@ def register(registry: ToolRegistry) -> None:
         hud = _hud(ctx)
         if hud is None:
             return "The screen is not running."
-        clean, notes = B.build_template(str(args.get("name")), _json(args.get("data"), {}))
+        from theo.computer import widgets as W
+        data = _json(args.get("data"), {})
+        wname = W.resolve(str(args.get("name")))
+        if str(args.get("name")) not in B.TEMPLATES and (wname in W.BUILTIN or wname in W.ALIASES.values()):
+            ws = getattr(ctx.bot, "workspace", None)
+            if ws is not None:  # she reached for a clock/timer by template name: give her the real widget, in one window
+                return W.show(hud, ws, wname, data if isinstance(data, dict) else {}, title=str(args.get("title") or ""))
+        clean, notes = B.build_template(str(args.get("name")), data)
         if not clean:
             return "Could not build that: " + "; ".join(notes)
         hud.window("board", str(args.get("title") or args.get("name")), data={"blocks": clean},

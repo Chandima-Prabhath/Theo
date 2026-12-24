@@ -648,6 +648,8 @@ def build_default_registry() -> ToolRegistry:
     from theo.computer import tools as computer_tools
     computer_tools.register(registry)
     computer_tools.register_vm(registry)
+    from theo.computer import widgets as computer_widgets
+    computer_widgets.register(registry)
     life_tools.register(registry)
     hud_tools.register(registry)
     discord_tools.register(registry)

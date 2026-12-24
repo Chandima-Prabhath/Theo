@@ -34,9 +34,8 @@ log = logging.getLogger("theo.hud")
 # tool results that are safe and useful to show on a screen others may be watching.
 # Memory tools are deliberately NOT here: they can contain private things.
 SHOWABLE_TOOLS = {
-    "get_current_time": "Time", "roll_dice": "Dice", "list_voice_members": "In the call",
+    "list_voice_members": "In the call",
     "get_voice_channel_info": "Channel", "list_voices": "Voices", "list_channels": "Channels",
-    "who_am_i": "Who you are",
 }
 KINDS = ("text", "list", "code", "metric", "chart", "html", "page", "frame", "links", "board", "file")
 SIZES = ("s", "m", "l", "xl", "full")
@@ -319,7 +318,7 @@ class HudBus:
         ws = self.workspace
         data: dict[str, Any] = {"path": path}
         if ws is None:
-            return "Her computer is not switched on.", {**data, "missing": True}
+            return "Theo's PC is not switched on.", {**data, "missing": True}
         try:
             text = ws.read(path, limit=LIMITS["file"])
         except Exception:  # noqa: BLE001 - WorkspaceError, or a folder, or a race with a delete
